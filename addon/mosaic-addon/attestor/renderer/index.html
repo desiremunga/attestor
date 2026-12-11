@@ -60,9 +60,13 @@
       <h3>Service key</h3>
       <p class="key-help">
         Attestor reads are open on loopback; mutations need a key. Paste the key from
-        <code>data/api-key.json</code> in the Attestor project. It is kept in this
-        add-on's own partitioned storage and is never written into the add-on
-        configuration or the Mosaic plugin registration.
+        <code>data/api-key.json</code> in the Attestor project, or the dedicated
+        <code>data/renderer-key.json</code> (<code>mosaic-renderer</code>) - the latter can be
+        revoked on its own without touching the bootstrap key. Issue your own with
+        <code>POST /api/keys</code> using any existing key, then revoke it later with
+        <code>POST /api/keys/&lt;id&gt;/revoke</code>. It is kept in this add-on's own
+        partitioned storage and is never written into the add-on configuration or the
+        Mosaic plugin registration.
       </p>
       <input id="key-input" type="password" placeholder="att_&hellip;" autocomplete="off" />
       <div class="key-actions">
