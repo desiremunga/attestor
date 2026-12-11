@@ -1,0 +1,24 @@
+{
+  "name": "attestor",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Attestor - the authority and attestation plane for Mosaic agents: scoped revocable permits, signed outcome attestations, price reconciliation against declared price_per_outcome, and a hash-linked audit chain.",
+  "type": "module",
+  "scripts": {
+    "api": "node backend/server.js",
+    "start": "node backend/server.js",
+    "test": "node tests/run.mjs",
+    "test:mcp": "node tests/mcp-e2e.mjs",
+    "test:all": "node tests/run.mjs && node tests/mcp-e2e.mjs",
+    "install-addon": "node addon/scripts/install-addon.js",
+    "register-mcp": "node addon/mcp/setup.js",
+    "install-service": "node scripts/install-service.js",
+    "vault:seed": "node addon/vault/seed-vault.mjs",
+    "vault:verify": "node addon/vault/seed-vault.mjs --verify"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "express": "^4.22.3",
+    "zod": "^4.6.7"
+  }
+}

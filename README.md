@@ -1,0 +1,204 @@
+# Attestor
+
+**The authority and attestation plane for Mosaic agents.**
+
+Attestor answers one question that every other add-on has to guess at:
+
+> *Was this agent actually allowed to do that — and can I prove it later?*
+
+It issues **scoped permits** — agent, AIM slot, endpoint, scope, expiry, spend
+cap, currency — and enforces them **at the access point**, not merely on
+paper. It then records what happened, signs a receipt, and chains every
+mutation into a tamper-evident audit log.
+
+Attestor is **infrastructure, not a vertical application**. Other Mosaic
+add-ons are expected to consume its permits, receipts and verification
+service rather than reimplement authorization and audit.
+
+---
+
+## The design rule
+
+```
+permit check  →  action  →  outcome recorded  →  attestation signed
+```
+
+A permit that is only *displayed* is a suggestion. A permit that is *checked*
+is authority.
+
+The end-to-end test proves this against a stand-in AIM node that has **no
+permit logic of its own**: with a live permit the node receives the call and
+the outcome is attested; after revocation the call is refused with
+`PERMIT_DENIED` and the node's request count does not increase — the request
+never left the service.
+
+---
+
+## What it does
+
+| Capability | Where |
+| --- | --- |
+| Scoped, expiring, revocable, spend-capped permits | `POST /api/permits` |
+| Enforcement at the access point | `POST /api/call/aim` |
+| Signed outcome receipts (Ed25519) | `POST /api/outcomes` |
+| Independent signature + chain verification | `GET /api/outcomes/:id/verify` |
+| Price reconciliation against declared `price_per_outcome` | `GET /api/prices/check` |
+| Proof-of-n²-work **evidence pack** (corroboration, not the score) | `GET /api/proof-of-work` |
+| Hash-linked audit chain | `GET /api/audit`, `GET /api/audit/verify` |
+| Licence-custody retention metric | `GET /api/retention` |
+| 13 MCP tools for the assistant | `addon/mcp/server.js` |
+| Operator UI | `addon/mosaic-addon/attestor/renderer/` |
+| Agent knowledge | Mosaic Vault box "Attestor" |
+
+---
+
+## What it will never do
+
+These are **hard limits, not gaps**. They are not planned features and must
+not be promised.
+
+- **Never moves money.** No payment execution, no settlement, no fund
+  transfer, no blockchain signing. A `402 Payment Required` is surfaced as a
+  **price observation** — never paid.
+- **Never signs for a settlement layer.** A chain-level HyperCycle
+  attestation is a different artefact and must not be presented as this one.
+- **Never holds patient records or sensitive content.** The Vault box holds
+  policy material and pointers only.
+- **Never deletes evidence.** Revocation sets a state and keeps the record.
+  Child rows are removed explicitly, never by a silent cascade that would
+  orphan the evidence.
+- **Never grants unbounded authority.** No wildcard permit, no unlimited
+  spend cap.
+
+---
+
+## The three ecosystems, and which is authoritative for what
+
+**Mosaic is the runtime.** It provides the add-on surface, the AIM node
+tools, the Vault, the MCP plugin, the agent workflows and the payment
+convention where an outcome carries a declared `price_per_outcome`. Attestor
+follows those conventions rather than inventing new ones.
+
+**HyperCycle is the economic authority, and Attestor does not impersonate
+it.** A node factory is an on-chain capital and licence entity: the factory
+is an ERC-1155 on Ethereum, the ANFE is an ERC-721 on Base, licences are held
+at Level 10+, and the canonical Tilling score comes from proof of n²-work —
+uptime × computation × reputation. **That score is HyperCycle's to compute.**
+Attestor records uptime, calls served, success rates and price
+reconciliation as *corroborating evidence*, and must never present its own
+count as the canonical score.
+
+**Midnight is the future identity and proof plane.** Selective disclosure and
+zero-knowledge proofs belong there. Phase 1 is designed so they can be added
+without a redesign, and Phase 1 does not depend on a prover being available.
+Midnight Passport was assessed and is not a buildable product dependency.
+
+The three planes are deliberately separate:
+
+1. Local authority and signed permits — **present now**
+2. Midnight identity and selective disclosure — designed now, proven later
+3. HyperCycle settlement and economics — later
+
+**No live external dependency.** Attestor does not require the HyperInsight
+API, TODA/IP or any hosted service, so there is no credential path and no
+upstream outage risk.
+
+---
+
+## Install
+
+```bash
+npm install
+npm run install-service    # Windows scheduled task "Attestor API", runs at logon
+npm run install-addon      # into Mosaic's addon-state.json
+npm run register-mcp       # into Mosaic's mcp-plugins.json
+npm run vault:seed         # the "Attestor" Vault box, for the agent
+```
+
+The service listens on `http://127.0.0.1:8850` and **refuses to serve
+anything but loopback**. It runs detached through a hidden `wscript.exe`
+host, so it survives the shell closing.
+
+`npm run vault:seed` writes through Mosaic's preload bridge over CDP when
+Mosaic is running, and writes the vault files directly when it is not. It
+never writes files behind a running app's back.
+
+---
+
+## Credentials
+
+Keys live in the database as **SHA-256 hashes only**. The plaintext is shown
+once at issue and is not recoverable.
+
+| Where | What |
+| --- | --- |
+| `data/api-key.json` | The bootstrap key. Accepted directly, so a fresh install works before anything is issued. |
+| `data/mcp-key.json` | The MCP integration's own key. Written by `npm run register-mcp`. |
+| `data/identity.json` | The Ed25519 signing identity. **Never** goes in the Vault. |
+
+The key is **not** in the Mosaic plugin registration — that file is
+world-readable inside the app profile and gets copied around during support.
+
+`register-mcp` **verifies** the key against the running service before
+reusing it. A key file can outlive the key store: after a database reset or a
+revocation the file still holds a well-formed key that no longer
+authenticates. Blindly reusing it would leave every mutating tool failing
+with a 401 and no obvious cause, so a stale key is detected and reissued
+automatically.
+
+### The renderer key
+
+The renderer has no filesystem access, so it cannot read `data/api-key.json`.
+The operator pastes the key into the add-on, which keeps it in **that
+add-on's own partitioned `localStorage`** — the proven Fluxlane pattern. The
+key is never written into `config.js`, the manifest or the plugin
+registration.
+
+Without a key the tab still shows live counts and panels and is **read-only**,
+rather than failing blank. Mutations fail loudly with a 401/403 rather than
+pretending to work.
+
+---
+
+## Tests
+
+```bash
+npm test          # 87 integration + security checks against a scratch database
+npm run test:mcp  # 24 MCP end-to-end checks against the running service
+npm run test:all
+```
+
+The integration suite runs against a **scratch** database — the scratch paths
+are set *before* `db.js` is imported, because the module resolves its
+database path at import time.
+
+The MCP suite drives the server over stdio exactly as Mosaic does, and asserts
+the **tool name list first**, so a rename fails loudly rather than silently
+in the assistant's hands.
+
+---
+
+## Documentation
+
+| File | What |
+| --- | --- |
+| `docs/API-CONTRACT.md` | The authoritative HTTP API |
+| `docs/MCP-TOOLS.md` | The authoritative list of 13 MCP tools |
+
+---
+
+## Layout
+
+```
+backend/lib/db.js       storage, permits, outcomes, signing, prices, retention, audit chain
+backend/server.js       the loopback API
+addon/mcp/server.js     the MCP server (13 tools)
+addon/mcp/setup.js      MCP registration + key issuance
+addon/vault/seed-vault.mjs   the Vault box, written through the app
+addon/mosaic-addon/attestor/ the add-on: manifest + renderer
+addon/scripts/install-addon.js
+scripts/install-service.js    the Windows scheduled task
+scripts/attestor-service.vbs  the hidden launcher
+tests/run.mjs           integration + security suite
+tests/mcp-e2e.mjs       MCP end-to-end suite
+```

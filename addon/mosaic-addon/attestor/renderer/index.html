@@ -1,0 +1,418 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Attestor</title>
+<script>
+  /*
+   * CACHE BUSTING BOOTSTRAP.
+   *
+   * Mosaic serves add-on assets through its own protocol handler with no
+   * Cache-Control header, so Chromium treats them as heuristically cacheable
+   * and REUSES the cached copy. The document is re-read on a tab switch but
+   * the script resource is not - so after an edit the page keeps running
+   * the old code while a direct fetch shows the new bytes. That combination
+   * makes every fix look ineffective.
+   *
+   * Appending a per-load timestamp to every asset URL gives each load a new
+   * cache key. `async = false` keeps the two scripts in document order, so
+   * config.js still defines window.ATTESTOR_CONFIG before app.js reads it.
+   */
+  (function () {
+    var v = Date.now().toString();
+    var css = document.createElement('link');
+    css.rel = 'stylesheet';
+    css.href = 'style.css?v=' + v;
+    document.head.appendChild(css);
+
+    var config = document.createElement('script');
+    config.src = 'config.js?v=' + v;
+    config.async = false;
+    document.head.appendChild(config);
+
+    var app = document.createElement('script');
+    app.src = 'app.js?v=' + v;
+    app.async = false;
+    document.head.appendChild(app);
+  })();
+</script>
+</head>
+<body>
+<div id="app">
+  <header class="bar">
+    <div class="brand">
+      <span class="mark">AT</span>
+      <div>
+        <h1>Attestor</h1>
+        <p id="subtitle">Authority &amp; attestation plane</p>
+      </div>
+    </div>
+    <div class="bar-right">
+      <div class="counts" id="counts"></div>
+      <button id="key-btn" class="ghost" type="button">Connect API key</button>
+      <span id="service-state" class="service checking"><span class="dot"></span><span id="service-label">checking&hellip;</span></span>
+    </div>
+  </header>
+
+  <div class="key-panel" id="key-panel" hidden>
+    <div class="key-panel-inner">
+      <h3>Service key</h3>
+      <p class="key-help">
+        Attestor reads are open on loopback; mutations need a key. Paste the key from
+        <code>data/api-key.json</code> in the Attestor project. It is kept in this
+        add-on's own partitioned storage and is never written into the add-on
+        configuration or the Mosaic plugin registration.
+      </p>
+      <input id="key-input" type="password" placeholder="att_&hellip;" autocomplete="off" />
+      <div class="key-actions">
+        <button id="key-save" class="primary" type="button">Save</button>
+        <button id="key-clear" class="ghost" type="button">Forget key</button>
+        <button id="key-cancel" class="ghost" type="button">Cancel</button>
+      </div>
+      <p id="key-status" class="key-status"></p>
+    </div>
+  </div>
+
+  <div class="strip" id="colour-key"></div>
+
+  <div class="banner bad" id="banner-offline" hidden>
+    <span class="banner-title">Service not running</span>
+    <span class="banner-body" id="banner-offline-text"></span>
+    <span class="banner-note">Last known data is still shown. Retrying every 8 seconds.</span>
+  </div>
+
+  <div class="banner warn" id="banner-refused" hidden>
+    <span class="banner-title">Service refused the request</span>
+    <span class="banner-body" id="banner-refused-text"></span>
+    <span class="banner-note">The service answered - the connection is up. The refusal is shown with its status code.</span>
+  </div>
+
+  <nav class="tabs" id="tabs">
+    <button class="tab active" data-tab="permits">Permits</button>
+    <button class="tab" data-tab="outcomes">Outcomes</button>
+    <button class="tab" data-tab="agents">Agents</button>
+    <button class="tab" data-tab="prices">Prices</button>
+    <button class="tab" data-tab="audit">Audit</button>
+  </nav>
+
+  <main id="main">
+    <!-- ================= PERMITS ================= -->
+    <section class="panel active" data-panel="permits">
+      <div class="panel-head">
+        <h3>Permits</h3>
+        <div class="actions">
+          <button id="permits-refresh" class="ghost">Refresh</button>
+        </div>
+      </div>
+      <p class="denominator">
+        Scoped authority held by agents: slot, endpoint, scope, expiry and spend cap.
+      </p>
+
+      <div class="kpis" id="permits-kpis"></div>
+
+      <div class="notice" id="permits-notice" hidden></div>
+
+      <div class="split">
+        <div class="card">
+          <h4>Issue a permit</h4>
+          <p class="denominator">A permit grants one agent authority over one endpoint, bounded by scope, expiry and spend cap.</p>
+          <div class="form-grid">
+            <label>Agent
+              <select id="permit-agent"></select>
+            </label>
+            <label>AIM slot
+              <input id="permit-slot" type="number" min="0" step="1" value="0" />
+            </label>
+            <label>Endpoint
+              <input id="permit-endpoint" type="text" value="/predict" placeholder="/predict" />
+            </label>
+            <label>Expiry
+              <input id="permit-expiry" type="datetime-local" />
+            </label>
+            <label>Spend cap
+              <input id="permit-cap" type="number" min="0" step="0.0001" value="0" />
+            </label>
+            <label>Currency
+              <input id="permit-currency" type="text" value="USDC" />
+            </label>
+            <label>Scope
+              <span class="scope-box">
+                <label class="check"><input id="scope-read" type="checkbox" checked /> read</label>
+                <label class="check"><input id="scope-write" type="checkbox" /> write</label>
+                <input id="permit-scope-extra" type="text" placeholder="extra scope, comma separated" />
+              </span>
+            </label>
+            <label>Note
+              <input id="permit-note" type="text" placeholder="optional" />
+            </label>
+          </div>
+          <div class="form-actions">
+            <button id="permit-issue">Issue permit</button>
+            <span id="permit-issue-status" class="action-status"></span>
+          </div>
+          <div class="notice" id="agents-notice" hidden></div>
+        </div>
+
+        <div class="card">
+          <h4>Selected permit</h4>
+          <p class="denominator">Revoking is permanent: the permit is marked revoked and stamped with the time of revocation.</p>
+          <div class="row"><span class="k">Permit</span><span class="v"><select id="permit-select"></select></span></div>
+          <div id="permit-detail"></div>
+          <div class="form-actions">
+            <button id="permit-revoke" class="ghost">Revoke selected permit</button>
+            <button id="permit-check" class="ghost">Check authority</button>
+            <span id="permit-revoke-status" class="action-status"></span>
+          </div>
+          <div id="permit-check-result"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h4>Issued permits</h4>
+        <p class="denominator" id="permits-denominator">Live permits held by agents.</p>
+        <div class="table-wrap">
+          <table id="permits-table">
+            <thead><tr>
+              <th>Agent</th><th>Slot</th><th>Endpoint</th><th>Scope</th>
+              <th>Expiry</th><th>Spend cap</th><th>Status</th>
+            </tr></thead>
+            <tbody id="permit-rows"></tbody>
+          </table>
+        </div>
+        <div id="permits-empty" class="empty" hidden>No permits issued yet.</div>
+      </div>
+    </section>
+
+    <!-- ================= OUTCOMES ================= -->
+    <section class="panel" data-panel="outcomes">
+      <div class="panel-head">
+        <h3>Outcomes</h3>
+        <div class="actions">
+          <button id="outcomes-refresh" class="ghost">Refresh</button>
+        </div>
+      </div>
+      <p class="denominator">
+        Every attested result: the price the agent declared against the price the node charged,
+        and whether the attestation signature still verifies.
+      </p>
+
+      <div class="kpis" id="outcomes-kpis"></div>
+
+      <div class="notice" id="outcomes-notice" hidden></div>
+
+      <div class="split">
+        <div class="card">
+          <h4>Price reconciliation mix</h4>
+          <p class="denominator" id="outcomes-mix-denominator">Each slice is that price status&rsquo;s share of all attested outcomes.</p>
+          <div id="outcomes-mix"></div>
+        </div>
+
+        <div class="card">
+          <h4>Attestation status</h4>
+          <p class="denominator" id="attestation-denominator">Each slice is that attestation result&rsquo;s share of all attested outcomes.</p>
+          <div id="attestation-mix"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h4>Attested outcomes</h4>
+        <p class="denominator">Price status compares <code>priceCharged</code> against <code>priceDeclared</code>; an outcome with no attestation is unverified.</p>
+        <div class="table-wrap">
+          <table id="outcomes-table">
+            <thead><tr>
+              <th>Agent</th><th>Endpoint</th><th>Declared</th><th>Charged</th>
+              <th>Price status</th><th>Attestation</th><th>Recorded</th>
+            </tr></thead>
+            <tbody id="outcome-rows"></tbody>
+          </table>
+        </div>
+        <div id="outcomes-empty" class="empty" hidden>No outcomes attested yet.</div>
+      </div>
+    </section>
+
+    <!-- ================= AGENTS ================= -->
+    <section class="panel" data-panel="agents">
+      <div class="panel-head">
+        <h3>Agents</h3>
+        <div class="actions">
+          <button id="agents-refresh" class="ghost">Refresh</button>
+        </div>
+      </div>
+      <p class="denominator">
+        An agent is the actor that holds authority. A permit can only be issued to a
+        registered agent, so registration comes first.
+      </p>
+
+      <div class="kpis" id="agents-kpis"></div>
+
+      <div class="notice" id="agents-panel-notice" hidden></div>
+
+      <div class="split">
+        <div class="card">
+          <h4>Register an agent</h4>
+          <p class="denominator">
+            Registration creates the actor. It grants no authority on its own - a permit is
+            still required before the agent can act.
+          </p>
+          <div class="form-grid">
+            <label>Name
+              <input id="agent-name" type="text" placeholder="e.g. byron" />
+            </label>
+            <label>Kind
+              <select id="agent-kind">
+                <option value="local">local</option>
+                <option value="remote">remote</option>
+                <option value="service">service</option>
+              </select>
+            </label>
+            <label>Public key
+              <input id="agent-pubkey" type="text" placeholder="base64, optional" />
+            </label>
+          </div>
+          <div class="form-actions">
+            <button id="agent-register">Register agent</button>
+            <span id="agent-register-status" class="action-status"></span>
+          </div>
+        </div>
+
+        <div class="card">
+          <h4>Registered agents</h4>
+          <p class="denominator">The actors permits can be issued to.</p>
+          <div class="table-wrap">
+            <table id="agents-table">
+              <thead><tr>
+                <th>Agent</th><th>Name</th><th>Kind</th><th>Status</th><th>Public key</th>
+              </tr></thead>
+              <tbody id="agents-rows"></tbody>
+            </table>
+          </div>
+          <div id="agents-empty" class="empty" hidden>No agents registered yet.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= PRICES ================= -->
+    <section class="panel" data-panel="prices">
+      <div class="panel-head">
+        <h3>Prices</h3>
+        <div class="actions">
+          <button id="prices-refresh" class="ghost">Refresh</button>
+        </div>
+      </div>
+      <p class="denominator">
+        Declared prices are what a node says an endpoint costs. Reconciliation compares a declaration
+        against an observed price and reports whether they agree.
+      </p>
+
+      <div class="kpis" id="prices-kpis"></div>
+
+      <div class="notice" id="prices-notice" hidden></div>
+
+      <div class="split">
+        <div class="card">
+          <h4>Declare a price</h4>
+          <p class="denominator">One declaration per node licence, AIM slot and endpoint.</p>
+          <div class="form-grid">
+            <label>Node licence
+              <input id="price-licence" type="text" placeholder="licence hash" />
+            </label>
+            <label>AIM slot
+              <input id="price-slot" type="number" min="0" step="1" value="0" />
+            </label>
+            <label>Endpoint
+              <input id="price-endpoint" type="text" value="/predict" />
+            </label>
+            <label>Declared price
+              <input id="price-amount" type="number" min="0" step="0.000001" value="0" />
+            </label>
+            <label>Currency
+              <input id="price-currency" type="text" value="USDC" />
+            </label>
+          </div>
+          <div class="form-actions">
+            <button id="price-declare">Declare price</button>
+            <span id="price-declare-status" class="action-status"></span>
+          </div>
+        </div>
+
+        <div class="card">
+          <h4>Reconcile a price</h4>
+          <p class="denominator">Pick a declared endpoint and the price actually observed for it.</p>
+          <div class="form-grid">
+            <label>Endpoint
+              <select id="price-target"></select>
+            </label>
+            <label>Observed price
+              <input id="price-observed" type="number" min="0" step="0.000001" value="0" />
+            </label>
+          </div>
+          <div class="form-actions">
+            <button id="price-check">Check price</button>
+            <span id="price-check-status" class="action-status"></span>
+          </div>
+          <div id="price-check-result"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h4>Declared prices</h4>
+        <p class="denominator" id="prices-denominator">Live price declarations.</p>
+        <div class="table-wrap">
+          <table id="prices-table">
+            <thead><tr>
+              <th>Node licence</th><th>Slot</th><th>Endpoint</th>
+              <th>Declared price</th><th>Currency</th><th>Declared</th>
+            </tr></thead>
+            <tbody id="price-rows"></tbody>
+          </table>
+        </div>
+        <div id="prices-empty" class="empty" hidden>No prices declared yet.</div>
+      </div>
+    </section>
+
+    <!-- ================= AUDIT ================= -->
+    <section class="panel" data-panel="audit">
+      <div class="panel-head">
+        <h3>Audit</h3>
+        <div class="actions">
+          <button id="audit-refresh" class="ghost">Refresh</button>
+        </div>
+      </div>
+      <p class="denominator">
+        Every entry is hash-linked to the one before it, so a broken link means the record was altered.
+      </p>
+
+      <div id="chain-state" class="chain-state checking">
+        <span class="chain-label">Chain integrity</span>
+        <span class="chain-value" id="chain-value">checking&hellip;</span>
+      </div>
+
+      <div class="kpis" id="audit-kpis"></div>
+
+      <div class="notice" id="audit-notice" hidden></div>
+
+      <div class="card">
+        <h4>Chain entries</h4>
+        <p class="denominator" id="audit-denominator">Most recent entries first.</p>
+        <div class="table-wrap">
+          <table id="audit-table">
+            <thead><tr>
+              <th>Seq</th><th>Time</th><th>Action</th><th>Actor</th><th>Detail</th><th>Hash</th>
+            </tr></thead>
+            <tbody id="audit-rows"></tbody>
+          </table>
+        </div>
+        <div id="audit-empty" class="empty" hidden>No audit entries yet.</div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <span id="foot-service">service: unknown</span>
+    <span>loopback API 127.0.0.1:8850 &middot; Attestor records authority and evidence, it never moves money</span>
+  </footer>
+</div>
+
+</body>
+</html>

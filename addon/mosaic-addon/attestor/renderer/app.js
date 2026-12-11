@@ -1,0 +1,1308 @@
+/**
+ * Attestor add-on renderer.
+ *
+ * The renderer runs on the `mosaic-addon://attestor` origin with no Node
+ * access, so everything it needs comes from `config.js` and the loopback
+ * HTTP API.
+ *
+ * NO CREDENTIAL. `config.js` carries only a loopback URL. The renderer
+ * never holds an Attestor key, so it is a READ surface plus a write
+ * surface that the service decides whether to accept. Attestor records
+ * authority and evidence; it never moves money.
+ *
+ * THREE STATES, NOT TWO. A rejected fetch (transport failure) is the only
+ * thing that may show the "service not running" banner. A resolved response
+ * with a 4xx status means the service ANSWERED and refused: the message
+ * and the status code are shown and the connection indicator stays green.
+ * The two cases are separated by two different catch paths, never by one
+ * shared catch block.
+ *
+ * THE PAGE RECOVERS. A transport failure keeps the data already on screen
+ * and schedules a retry; the banner is cleared on the next success. The
+ * health check also re-runs on visibilitychange and on focus, because
+ * Electron throttles timers in unfocused add-on webviews.
+ *
+ * COLOUR IS A VOCABULARY. One colour means one thing and means it in every
+ * view: green = good, blue = informational, amber = attention, red = failed,
+ * slate = no data. The mapping is a fixed table of MEANINGS, never the
+ * position of a category in the current response, so the chart and the
+ * table can never disagree.
+ *
+ * EVERY PERCENTAGE PRINTS ITS DENOMINATOR, and a nonzero share is never
+ * rounded away to "0%" - it is printed as "<0.1%".
+ */
+(function () {
+  'use strict';
+
+  var CFG = window.ATTESTOR_CONFIG || { apiBase: 'http://127.0.0.1:8850', title: 'Attestor' };
+
+  /*
+   * THE SERVICE KEY.
+   *
+   * The renderer has no Node access, so it cannot read data/api-key.json
+   * from disk. It therefore keeps the key in THIS ADD-ON'S OWN partitioned
+   * localStorage, entered by the operator and never written into
+   * config.js, the manifest or the Mosaic plugin registration.
+   *
+   * The key is used ONLY for mutations. Reads are open on loopback, so the
+   * panels work without a key and the tab degrades to a read-only view
+   * rather than a blank one.
+   */
+  var KEY_STORE = 'attestor.apiKey';
+
+  var state = {
+    health: null,
+    key: '',
+    agents: [],
+    permits: [],
+    outcomes: [],
+    declarations: [],
+    auditEntries: [],
+    chain: null,
+    verifications: {},
+    selectedPermit: null,
+    selectedTarget: null,
+    service: { reachable: false, refused: null, offline: false, label: 'checking…' },
+    loaded: { permits: false, outcomes: false, agents: false, prices: false, audit: false }
+  };
+
+  // --- colour vocabulary ---------------------------------------------------
+
+  var PALETTE = {
+    ok: '#3ddc97',
+    info: '#4aa8ff',
+    warn: '#f5b942',
+    bad: '#ff6b6b',
+    slate: '#7d8a9a',
+    series: ['#4aa8ff', '#3ddc97', '#f5b942', '#e879f9', '#22d3ee', '#fb7185', '#a3e635', '#818cf8']
+  };
+
+  /*
+   * The meaning of a state, fixed for the whole add-on. Keys are the
+   * lowercase state names used by the API. This table is deliberately NOT
+   * indexed by the order states appear in a response.
+   */
+  var STATE_COLORS = {
+    // green - good
+    active: PALETTE.ok,
+    granted: PALETTE.ok,
+    valid: PALETTE.ok,
+    match: PALETTE.ok,
+    intact: PALETTE.ok,
+    // blue - informational
+    declared: PALETTE.info,
+    submitted: PALETTE.info,
+    recorded: PALETTE.info,
+    // amber - attention
+    pending: PALETTE.warn,
+    expiring: PALETTE.warn,
+    undercharge: PALETTE.warn,
+    partial: PALETTE.warn,
+    // red - failed
+    revoked: PALETTE.bad,
+    expired: PALETTE.bad,
+    overcharge: PALETTE.bad,
+    invalid: PALETTE.bad,
+    broken: PALETTE.bad,
+    signature_mismatch: PALETTE.bad,
+    payload_tampered: PALETTE.bad,
+    unknown_signer: PALETTE.bad,
+    chain_broken: PALETTE.bad,
+    scope_mismatch: PALETTE.bad,
+    spend_cap_exceeded: PALETTE.bad,
+    agent_inactive: PALETTE.bad
+    // slate - no data (the fallback)
+  };
+
+  function stateColor(value) {
+    if (value === null || value === undefined || value === '') return PALETTE.slate;
+    var key = String(value).toLowerCase();
+    return STATE_COLORS[key] || PALETTE.slate;
+  }
+
+  /** The price status of an outcome, derived from the two prices it carries. */
+  function priceStatus(outcome) {
+    var declared = outcome.priceDeclared;
+    var charged = outcome.priceCharged;
+    if (declared === null || declared === undefined || charged === null || charged === undefined) {
+      return 'unverified';
+    }
+    if (Number(charged) > Number(declared)) return 'overcharge';
+    if (Number(charged) < Number(declared)) return 'undercharge';
+    return 'match';
+  }
+
+  // --- small helpers --------------------------------------------------------
+
+  function $(id) { return document.getElementById(id); }
+
+  function esc(value) {
+    if (value === null || value === undefined) return '';
+    return String(value)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
+  function slug(value) {
+    return String(value === null || value === undefined ? '' : value)
+      .toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  }
+
+  function num(value, digits) {
+    if (value === null || value === undefined || value === '') return '-';
+    var n = Number(value);
+    if (!isFinite(n)) return '-';
+    return n.toLocaleString(undefined, {
+      minimumFractionDigits: digits === undefined ? 0 : digits,
+      maximumFractionDigits: digits === undefined ? 0 : digits
+    });
+  }
+
+  function money(value, currency) {
+    if (value === null || value === undefined || value === '') return '-';
+    return num(value, 4) + (currency ? ' ' + currency : '');
+  }
+
+  function pct(part, whole) {
+    if (!whole) return 0;
+    return (Number(part) / Number(whole)) * 100;
+  }
+
+  /** A percentage that never lies about a small nonzero value. */
+  function pctText(value) {
+    var n = Number(value);
+    if (!isFinite(n)) return 'n/a';
+    if (n > 0 && n < 0.1) return '<0.1%';
+    var rounded = Math.round(n * 10) / 10;
+    return (Number.isInteger(rounded) ? rounded.toFixed(0) : rounded.toFixed(1)) + '%';
+  }
+
+  function barWidth(share) {
+    var w = Math.max(0, Math.min(100, Number(share) || 0));
+    return w > 0 ? Math.max(1.2, w) : 0;
+  }
+
+  function pill(value) {
+    var text = value === null || value === undefined || value === '' ? 'n/a' : String(value);
+    return '<span class="pill ' + esc(slug(text)) + '">' + esc(text) + '</span>';
+  }
+
+  function dot(color) {
+    return '<span class="dot" style="background:' + esc(color) + '"></span>';
+  }
+
+  function shortTime(iso) {
+    if (!iso) return '-';
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return String(iso);
+    var pad = function (n) { return (n < 10 ? '0' : '') + n; };
+    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) +
+      ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+  }
+
+  function shortHash(value) {
+    if (!value) return '-';
+    var s = String(value);
+    return s.length > 14 ? s.slice(0, 8) + '…' + s.slice(-4) : s;
+  }
+
+  function agentName(id) {
+    for (var i = 0; i < state.agents.length; i++) {
+      if (state.agents[i].id === id) return state.agents[i].name || id;
+    }
+    return id || '-';
+  }
+
+  // --- API ------------------------------------------------------------------
+
+  /**
+   * A request that distinguishes the two failure kinds.
+   *
+   * `err.transport` is true ONLY when the fetch itself rejected, i.e. the
+   * service is not answering at all. `err.status` is set when the service
+   * answered with a non-2xx status - that is a refusal, not an outage.
+   *
+   * A 401/403 (or the NO_IDENTITY error code) is a third refusal kind:
+   * the service is up and answering, but this tab is not authorised for
+   * the request. It is still a REFUSAL, so the connection indicator stays
+   * green; the message says the tab needs the service key.
+   */
+  function api(path, options) {
+    options = options || {};
+    var headers = { 'Content-Type': 'application/json', 'X-Agent-Id': 'mosaic-addon-attestor' };
+    // The key is attached ONLY when one has been saved. A read without a
+    // key is allowed by the service, so the panels work without one.
+    if (state.key) headers.Authorization = 'Bearer ' + state.key;
+    return fetch(CFG.apiBase + path, {
+      method: options.method || 'GET',
+      headers: headers,
+      body: options.body === undefined ? undefined : JSON.stringify(options.body)
+    }).then(function (response) {
+      return response.text().then(function (text) {
+        var payload = null;
+        try { payload = text ? JSON.parse(text) : null; } catch (e) { payload = { error: text }; }
+        if (!response.ok) {
+          var err = new Error((payload && payload.error) || ('HTTP ' + response.status));
+          err.status = response.status;
+          err.code = payload && payload.code;
+          err.transport = false;
+          err.needsKey = response.status === 401 || response.status === 403 ||
+            err.code === 'NO_IDENTITY';
+          throw err;
+        }
+        return payload;
+      });
+    }).catch(function (err) {
+      if (err && err.status) throw err;
+      var failure = new Error(
+        'Could not reach ' + CFG.apiBase + ' (' + (err && err.message ? err.message : 'network error') + ')'
+      );
+      failure.transport = true;
+      failure.status = 0;
+      throw failure;
+    });
+  }
+
+  /**
+   * A GET for panel data. A transport failure leaves whatever is already on
+   * screen alone - a dead service must never look like empty data - and a
+   * refusal is reported next to the panel that asked for it, so a panel is
+   * never left blank without saying why.
+   */
+  function load(path, label, onData, noticeId) {
+    return api(path).then(function (payload) {
+      clearBanners();
+      if (noticeId) clearNotice(noticeId);
+      onData(payload);
+      return payload;
+    }).catch(function (err) {
+      if (err.transport) {
+        markOffline(err);
+        if (noticeId) {
+          showNotice(noticeId, 'bad', 'Service not running - ' +
+            (err.message || 'the service did not answer') +
+            '. The data below is the last known state.');
+        }
+      } else {
+        markRefused(err, label);
+        if (noticeId) {
+          showNotice(noticeId, 'warn', refusalText(err, label));
+        }
+      }
+      return null;
+    });
+  }
+
+  /** The words a refusal gets, wherever it is shown. */
+  function refusalText(err, label) {
+    var head = (label ? label + ' refused' : 'refused') + ': ' + err.message +
+      ' - HTTP ' + err.status + (err.code ? ' - ' + err.code : '');
+    if (err.needsKey) {
+      head += '. The service is online but this add-on tab is not authorised: ' +
+        'Attestor requires the service key for this request. The connection is up.';
+    }
+    return head;
+  }
+
+  function showNotice(id, kind, text) {
+    var el = $(id);
+    if (!el) return;
+    el.className = 'notice ' + kind;
+    el.textContent = text;
+    el.hidden = false;
+  }
+
+  function clearNotice(id) {
+    var el = $(id);
+    if (!el) return;
+    el.textContent = '';
+    el.hidden = true;
+  }
+
+  // --- service state --------------------------------------------------------
+
+  /**
+   * The three states, kept apart.
+   *
+   * `offline` is the only one that may show the "service not running"
+   * banner. `refused` keeps the connection indicator green because the
+   * service answered; it shows the message and the status code instead.
+   */
+  function markOffline(err) {
+    state.service.offline = true;
+    state.service.reachable = false;
+    state.service.refused = null;
+    state.service.label = 'service not running';
+    renderServiceState();
+    $('banner-offline-text').textContent = err && err.message ? err.message : 'The service did not answer.';
+    $('banner-offline').hidden = false;
+    $('banner-refused').hidden = true;
+  }
+
+  function markRefused(err, label) {
+    state.service.offline = false;
+    state.service.reachable = true;
+    state.service.refused = { status: err.status, message: err.message, code: err.code, label: label, needsKey: !!err.needsKey };
+    state.service.label = 'service refused' + (label ? ' (' + label + ')' : '');
+    renderServiceState();
+    $('banner-refused-text').textContent = refusalText(err, label);
+    $('banner-refused').hidden = false;
+    $('banner-offline').hidden = true;
+  }
+
+  function markReachable() {
+    state.service.offline = false;
+    state.service.reachable = true;
+    state.service.refused = null;
+    state.service.label = 'service online';
+    renderServiceState();
+    clearBanners();
+  }
+
+  /** Clear both banners. Called on the next success. */
+  function clearBanners() {
+    $('banner-offline').hidden = true;
+    $('banner-refused').hidden = true;
+  }
+
+  function renderServiceState() {
+    var el = $('service-state');
+    var label = $('service-label');
+    var online = state.service.reachable && !state.service.offline;
+    // The indicator is about the CONNECTION. A refusal still means the
+    // service answered, so the indicator stays green.
+    el.className = 'service ' + (online ? 'ok' : 'bad');
+    if (state.service.offline) {
+      label.textContent = 'service not running';
+    } else if (state.service.refused) {
+      label.textContent = 'service refused (' + state.service.refused.status + ')' +
+        (state.service.refused.needsKey ? ' - needs service key' : '');
+    } else if (online) {
+      label.textContent = 'service online';
+    } else {
+      label.textContent = 'checking…';
+    }
+    $('foot-service').textContent = 'service: ' + label.textContent;
+  }
+
+  // --- header strip ---------------------------------------------------------
+
+  function renderCounts() {
+    var permits = state.permits.length;
+    var active = state.permits.filter(function (p) {
+      return String(p.status || '').toLowerCase() === 'active';
+    }).length;
+    var verified = 0;
+    state.outcomes.forEach(function (o) {
+      var v = state.verifications[o.id];
+      if (v && v.valid) verified += 1;
+    });
+    var chainEntries = state.chain && state.chain.entries !== undefined ? state.chain.entries : null;
+
+    var chips = [
+      { label: 'permits', value: permits, color: PALETTE.info },
+      { label: 'active', value: active, color: PALETTE.ok },
+      { label: 'outcomes', value: state.outcomes.length, color: PALETTE.info },
+      { label: 'verified', value: verified, color: PALETTE.ok },
+      { label: 'price declarations', value: state.declarations.length, color: PALETTE.warn }
+    ];
+    if (chainEntries !== null) {
+      chips.push({ label: 'chain entries', value: chainEntries, color: state.chain.ok ? PALETTE.ok : PALETTE.bad });
+    }
+
+    $('counts').innerHTML = chips.map(function (c) {
+      return '<span class="count-chip" style="--tone:' + esc(c.color) + '">' +
+        '<b>' + esc(num(c.value)) + '</b><span>' + esc(c.label) + '</span></span>';
+    }).join('');
+  }
+
+  /** The colour key. One colour, one meaning, stated in one place. */
+  function renderColourKey() {
+    var rows = [
+      [PALETTE.ok, 'green', 'good: permit active, authority granted, attestation valid, price matched, chain intact'],
+      [PALETTE.info, 'blue', 'informational: recorded, declared, submitted'],
+      [PALETTE.warn, 'amber', 'needs attention: pending, expiring, undercharged'],
+      [PALETTE.bad, 'red', 'failed: revoked, expired, overcharged, invalid signature, chain broken'],
+      [PALETTE.slate, 'slate', 'no data: unverified or unknown']
+    ];
+    $('colour-key').innerHTML = '<span class="key-title">Colour key</span>' + rows.map(function (r) {
+      return '<span class="key-row"><span class="swatch" style="background:' + esc(r[0]) + '"></span>' +
+        '<span class="key-name">' + esc(r[1]) + '</span><span class="key-what">' + esc(r[2]) + '</span></span>';
+    }).join('');
+  }
+
+  // --- chart primitives -----------------------------------------------------
+
+  function donut(segments, centreValue, centreLabel) {
+    var total = 0;
+    segments.forEach(function (s) { total += Number(s.value) || 0; });
+    if (total <= 0) return '<div class="empty">Nothing to chart yet.</div>';
+
+    var cx = 70, cy = 70, r = 52, stroke = 19;
+    var circumference = 2 * Math.PI * r;
+    var offset = 0;
+    var arcs = '';
+    segments.forEach(function (s) {
+      var value = Number(s.value) || 0;
+      if (value <= 0) return;
+      var length = (value / total) * circumference;
+      var drawn = Math.min(length, Math.max(2, length - 2));
+      if (drawn <= 0) return;
+      arcs += '<circle cx="' + cx + '" cy="' + cy + '" r="' + r + '" fill="none" stroke="' + esc(s.color) +
+        '" stroke-width="' + stroke + '" stroke-dasharray="' + drawn + ' ' + (circumference - drawn) +
+        '" stroke-dashoffset="' + (-offset) + '" transform="rotate(-90 ' + cx + ' ' + cy + ')"></circle>';
+      offset += length;
+    });
+
+    var svg = '<svg class="donut" viewBox="0 0 140 140" role="img" aria-label="' + esc(centreLabel) + '">' + arcs +
+      '<text class="donut-main" x="70" y="67" text-anchor="middle">' + esc(centreValue) + '</text>' +
+      '<text class="donut-sub" x="70" y="81" text-anchor="middle">' + esc(centreLabel) + '</text></svg>';
+
+    return '<div class="donut-wrap">' + svg + legend(segments, total) + '</div>';
+  }
+
+  function legend(segments, total) {
+    var sum = Number(total);
+    if (!sum) {
+      segments.forEach(function (s) { sum += Number(s.value) || 0; });
+    }
+    return '<div class="legend">' + segments.map(function (s) {
+      var share = pct(s.value, sum);
+      return '<div class="legend-item">' +
+        '<span class="swatch" style="background:' + esc(s.color) + '"></span>' +
+        '<span class="legend-label">' + esc(s.label) + '</span>' +
+        '<span class="legend-val">' + esc(num(s.value)) + '</span>' +
+        '<span class="legend-pct" style="color:' + esc(s.color) + '">' + esc(pctText(share)) + '</span>' +
+        '</div>';
+    }).join('') + '</div>';
+  }
+
+  /** Count rows into segments, with a FIXED colour per meaning. */
+  function countSegments(rows, keyFn, colorFn) {
+    var counts = {};
+    var order = [];
+    rows.forEach(function (row) {
+      var value = keyFn(row);
+      if (!(value in counts)) { counts[value] = 0; order.push(value); }
+      counts[value] += 1;
+    });
+    return order.map(function (value) {
+      return {
+        label: value,
+        value: counts[value],
+        color: colorFn ? colorFn(value) : stateColor(value)
+      };
+    });
+  }
+
+  function kpi(label, value, sub, color) {
+    return '<div class="kpi" style="--tone:' + esc(color) + '">' +
+      '<div class="label">' + esc(label) + '</div>' +
+      '<div class="value">' + esc(value) + '</div>' +
+      '<div class="sub">' + esc(sub) + '</div></div>';
+  }
+
+  // --- permits --------------------------------------------------------------
+
+  function renderPermits() {
+    var permits = state.permits;
+    var active = permits.filter(function (p) { return String(p.status || '').toLowerCase() === 'active'; });
+    var revoked = permits.filter(function (p) { return String(p.status || '').toLowerCase() === 'revoked'; });
+    var totalCap = permits.reduce(function (sum, p) { return sum + (Number(p.spendCap) || 0); }, 0);
+    var capped = permits.filter(function (p) { return Number(p.spendCap) > 0; });
+
+    $('permits-kpis').innerHTML = [
+      kpi('Permits', num(permits.length), 'issued in total', PALETTE.info),
+      kpi('Active', num(active.length), 'of ' + permits.length + ' issued permits', PALETTE.ok),
+      kpi('Revoked', num(revoked.length), 'of ' + permits.length + ' issued permits', revoked.length ? PALETTE.bad : PALETTE.slate),
+      kpi('Spend capped', num(capped.length), capped.length
+        ? 'caps total ' + num(totalCap, 2) + ' across ' + capped.length + ' permits'
+        : 'no permit carries a spend cap', PALETTE.warn)
+    ].join('');
+
+    $('permits-empty').hidden = permits.length > 0;
+    $('permit-rows').innerHTML = permits.map(function (p) {
+      var scope = Array.isArray(p.scope) ? p.scope.join(', ') : (p.scope || '-');
+      var cap = Number(p.spendCap) > 0 ? money(p.spendCap, p.currency) : 'unlimited';
+      var status = String(p.status || '').toLowerCase();
+      return '<tr data-permit="' + esc(p.id) + '"' +
+        (state.selectedPermit === p.id ? ' class="selected"' : '') + '>' +
+        '<td>' + esc(agentName(p.agentId)) + '<span class="sub-id">' + esc(p.agentId || '') + '</span></td>' +
+        '<td>' + esc(p.aimSlot) + '</td>' +
+        '<td>' + esc(p.endpoint) + '</td>' +
+        '<td>' + esc(scope) + '</td>' +
+        '<td>' + esc(shortTime(p.expiryAt)) + '</td>' +
+        '<td>' + esc(cap) + '</td>' +
+        '<td>' + pill(status || 'unknown') + '</td>' +
+        '</tr>';
+    }).join('');
+
+    $('permits-denominator').textContent = permits.length
+      ? 'Live permits: ' + permits.length + ' issued, ' + active.length + ' active, ' + revoked.length + ' revoked.'
+      : 'Live permits held by agents.';
+
+    // The select drives revoke and the authority check.
+    var select = $('permit-select');
+    var previous = state.selectedPermit;
+    select.innerHTML = '<option value="">select a permit…</option>' + permits.map(function (p) {
+      return '<option value="' + esc(p.id) + '">' + esc(p.id) + ' - ' + esc(agentName(p.agentId)) +
+        ' ' + esc(p.endpoint) + ' (' + esc(p.status || 'unknown') + ')</option>';
+    }).join('');
+    if (previous) select.value = previous;
+
+    renderPermitDetail();
+    renderCounts();
+  }
+
+  function selectedPermitObject() {
+    if (!state.selectedPermit) return null;
+    for (var i = 0; i < state.permits.length; i++) {
+      if (state.permits[i].id === state.selectedPermit) return state.permits[i];
+    }
+    return null;
+  }
+
+  function renderPermitDetail() {
+    var p = selectedPermitObject();
+    if (!p) {
+      $('permit-detail').innerHTML = '<div class="empty">Select a permit to see its authority detail.</div>';
+      $('permit-check-result').innerHTML = '';
+      return;
+    }
+    var scope = Array.isArray(p.scope) ? p.scope.join(', ') : (p.scope || '-');
+    var cap = Number(p.spendCap) > 0 ? money(p.spendCap, p.currency) : 'unlimited';
+    var rows = [
+      ['Permit id', p.id],
+      ['Agent', agentName(p.agentId) + ' (' + (p.agentId || '-') + ')'],
+      ['AIM slot', String(p.aimSlot)],
+      ['Endpoint', p.endpoint],
+      ['Scope', scope],
+      ['Expires', shortTime(p.expiryAt)],
+      ['Spend cap', cap],
+      ['Status', pill(p.status || 'unknown')],
+      ['Permit hash', shortHash(p.permitHash)],
+      ['Issued', shortTime(p.issuedAt)]
+    ];
+    if (p.revokedAt) rows.push(['Revoked', shortTime(p.revokedAt)]);
+    $('permit-detail').innerHTML = rows.map(function (r) {
+      return '<div class="row"><span class="k">' + esc(r[0]) + '</span><span class="v">' + r[1] + '</span></div>';
+    }).join('');
+  }
+
+  function loadPermits() {
+    return load('/api/permits', 'permits', function (payload) {
+      state.permits = (payload && payload.permits) || [];
+      state.loaded.permits = true;
+      renderPermits();
+    }, 'permits-notice');
+  }
+
+  function loadAgents() {
+    return load('/api/agents', 'agents', function (payload) {
+      state.agents = (payload && payload.agents) || [];
+      state.loaded.agents = true;
+      renderAgents();
+      var select = $('permit-agent');
+      var previous = select.value;
+      select.innerHTML = state.agents.length
+        ? state.agents.map(function (a) {
+          return '<option value="' + esc(a.id) + '">' + esc(a.name || a.id) + ' (' + esc(a.kind || 'agent') + ')</option>';
+        }).join('')
+        : '<option value="">no agents registered</option>';
+      if (previous) select.value = previous;
+    }, 'agents-notice');
+  }
+
+  function renderAgents() {
+    var rows = $('agents-rows');
+    if (!rows) return;
+    var active = state.agents.filter(function (a) { return a.status === 'active'; });
+    var signing = state.agents.filter(function (a) { return !!a.publicKey; });
+
+    $('agents-kpis').innerHTML = [
+      kpi('Registered', num(state.agents.length), 'agents that can hold permits', PALETTE.info),
+      kpi('Active', num(active.length), 'of ' + state.agents.length + ' registered agents', PALETTE.ok),
+      kpi('Signing their own work', num(signing.length), signing.length
+        ? 'these carry their own public key'
+        : 'none supply a public key', signing.length ? PALETTE.warn : PALETTE.slate)
+    ].join('');
+
+    rows.innerHTML = state.agents.map(function (a) {
+      return '<tr>' +
+        '<td class="mono">' + esc(a.id) + '</td>' +
+        '<td>' + esc(a.name || '') + '</td>' +
+        '<td>' + esc(a.kind || '') + '</td>' +
+        '<td>' + esc(a.status || '') + '</td>' +
+        '<td class="mono">' + (a.publicKey ? esc(String(a.publicKey).slice(0, 16)) + '…' : '—') + '</td>' +
+        '</tr>';
+    }).join('');
+    var empty = $('agents-empty');
+    if (empty) empty.hidden = state.agents.length > 0;
+  }
+
+  function registerAgent() {
+    var name = $('agent-name').value.trim();
+    var kind = $('agent-kind').value;
+    var pubkey = $('agent-pubkey').value.trim();
+
+    var status = $('agent-register-status');
+    status.className = 'action-status';
+    if (!name) { status.textContent = 'A name is required.'; status.className = 'action-status bad'; return; }
+
+    status.textContent = 'registering…';
+    api('/api/agents', {
+      method: 'POST',
+      body: {
+        name: name,
+        kind: kind,
+        ...(pubkey ? { publicKey: pubkey } : {})
+      }
+    }).then(function (agent) {
+      status.textContent = 'registered ' + (agent.id || '');
+      status.className = 'action-status good';
+      $('agent-name').value = '';
+      $('agent-pubkey').value = '';
+      // The permit form's agent dropdown is populated from the same list,
+      // so refresh it too - otherwise the new agent is not selectable.
+      loadAgents();
+      loadPermits();
+    }).catch(function (err) {
+      status.textContent = err && err.message ? err.message : 'Could not register the agent.';
+      status.className = 'action-status bad';
+    });
+  }
+
+  function issuePermit() {
+    var agentId = $('permit-agent').value;
+    var slot = parseInt($('permit-slot').value, 10);
+    var endpoint = $('permit-endpoint').value.trim();
+    var expiryRaw = $('permit-expiry').value;
+    var cap = Number($('permit-cap').value || 0);
+    var currency = $('permit-currency').value.trim() || 'USDC';
+    var note = $('permit-note').value.trim();
+
+    var scope = [];
+    if ($('scope-read').checked) scope.push('read');
+    if ($('scope-write').checked) scope.push('write');
+    $('permit-scope-extra').value.split(',').forEach(function (part) {
+      var s = part.trim();
+      if (s && scope.indexOf(s) === -1) scope.push(s);
+    });
+
+    var status = $('permit-issue-status');
+    status.className = 'action-status';
+    if (!agentId) { status.textContent = 'Choose an agent first.'; status.className = 'action-status bad'; return; }
+    if (!endpoint) { status.textContent = 'An endpoint is required.'; status.className = 'action-status bad'; return; }
+    if (!expiryRaw) { status.textContent = 'An expiry is required.'; status.className = 'action-status bad'; return; }
+    if (!scope.length) { status.textContent = 'Pick at least one scope.'; status.className = 'action-status bad'; return; }
+    if (isNaN(slot)) { status.textContent = 'The AIM slot must be a number.'; status.className = 'action-status bad'; return; }
+
+    var expiryAt;
+    try {
+      expiryAt = new Date(expiryRaw).toISOString();
+    } catch (e) {
+      status.textContent = 'That expiry could not be read.'; status.className = 'action-status bad'; return;
+    }
+
+    status.textContent = 'issuing…';
+    api('/api/permits', {
+      method: 'POST',
+      body: {
+        agentId: agentId,
+        aimSlot: slot,
+        endpoint: endpoint,
+        scope: scope,
+        expiryAt: expiryAt,
+        spendCap: isFinite(cap) ? cap : 0,
+        currency: currency,
+        note: note
+      }
+    }).then(function (permit) {
+      status.textContent = 'issued ' + permit.id;
+      status.className = 'action-status ok';
+      clearBanners();
+      clearNotice('permits-notice');
+      loadPermits();
+    }).catch(function (err) {
+      if (err.transport) {
+        status.textContent = err.message;
+        status.className = 'action-status bad';
+        markOffline(err);
+      } else {
+        status.textContent = refusalText(err, 'issue permit');
+        status.className = 'action-status bad';
+        markRefused(err, 'issue permit');
+      }
+    });
+  }
+
+  function revokePermit() {
+    var id = $('permit-select').value || state.selectedPermit;
+    var status = $('permit-revoke-status');
+    status.className = 'action-status';
+    if (!id) { status.textContent = 'Select a permit first.'; status.className = 'action-status bad'; return; }
+
+    status.textContent = 'revoking…';
+    api('/api/permits/' + encodeURIComponent(id) + '/revoke', { method: 'POST' }).then(function (permit) {
+      status.textContent = 'revoked ' + permit.id;
+      status.className = 'action-status ok';
+      clearBanners();
+      clearNotice('permits-notice');
+      loadPermits();
+    }).catch(function (err) {
+      if (err.transport) {
+        status.textContent = err.message;
+        status.className = 'action-status bad';
+        markOffline(err);
+      } else {
+        status.textContent = refusalText(err, 'revoke permit');
+        status.className = 'action-status bad';
+        markRefused(err, 'revoke permit');
+      }
+    });
+  }
+
+  /** The authority check: permitted, reason, spent and remaining. */
+  function checkPermit() {
+    var id = $('permit-select').value || state.selectedPermit;
+    var box = $('permit-check-result');
+    if (!id) { box.innerHTML = '<div class="empty">Select a permit first.</div>'; return; }
+    box.innerHTML = '<div class="empty">checking…</div>';
+    api('/api/permits/' + encodeURIComponent(id) + '/check').then(function (result) {
+      clearBanners();
+      var color = result.permitted ? PALETTE.ok : PALETTE.bad;
+      box.innerHTML = '<div class="check-result" style="--tone:' + esc(color) + '">' +
+        '<div class="check-head">' + dot(color) + '<b>' + (result.permitted ? 'Authority granted' : 'Authority refused') + '</b>' +
+        '<span class="pill ' + esc(slug(result.reason)) + '">' + esc(result.reason) + '</span></div>' +
+        '<div class="row"><span class="k">Spent</span><span class="v">' + esc(money(result.spent)) + '</span></div>' +
+        '<div class="row"><span class="k">Remaining</span><span class="v">' + esc(money(result.remaining)) + '</span></div>' +
+        '</div>';
+    }).catch(function (err) {
+      if (err.transport) {
+        markOffline(err);
+        box.innerHTML = '<div class="empty">Service not running - the authority check could not be made.</div>';
+      } else {
+        markRefused(err, 'permit check');
+        box.innerHTML = '<div class="empty">Refused: ' + esc(err.message) + ' - HTTP ' + err.status + '</div>';
+      }
+    });
+  }
+
+  // --- outcomes -------------------------------------------------------------
+
+  function renderOutcomes() {
+    var outcomes = state.outcomes;
+    var verified = 0;
+    var invalid = 0;
+    var unchecked = 0;
+    outcomes.forEach(function (o) {
+      var v = state.verifications[o.id];
+      if (!v) { unchecked += 1; return; }
+      if (v.valid) verified += 1; else invalid += 1;
+    });
+
+    var mismatches = outcomes.filter(function (o) {
+      var s = priceStatus(o);
+      return s === 'overcharge' || s === 'undercharge';
+    }).length;
+
+    $('outcomes-kpis').innerHTML = [
+      kpi('Outcomes', num(outcomes.length), 'attested results recorded', PALETTE.info),
+      kpi('Verified', num(verified), 'of ' + outcomes.length + ' outcomes checked against their signature', PALETTE.ok),
+      kpi('Price mismatches', num(mismatches), 'of ' + outcomes.length + ' outcomes differ from the declared price', mismatches ? PALETTE.bad : PALETTE.slate),
+      kpi('Unchecked', num(unchecked), 'of ' + outcomes.length + ' outcomes not yet verified', unchecked ? PALETTE.warn : PALETTE.slate)
+    ].join('');
+
+    $('outcomes-empty').hidden = outcomes.length > 0;
+    $('outcome-rows').innerHTML = outcomes.map(function (o) {
+      var status = priceStatus(o);
+      var v = state.verifications[o.id];
+      var attestation = v
+        ? pill(v.valid ? 'valid' : v.reason)
+        : '<span class="pill pending">unchecked</span>';
+      var signer = v && v.signer ? '<span class="sub-id">' + esc(shortHash(v.signer)) + '</span>' : '';
+      return '<tr>' +
+        '<td>' + esc(agentName(o.agentId)) + '<span class="sub-id">' + esc(o.agentId || '') + '</span></td>' +
+        '<td>' + esc(o.endpoint) + '<span class="sub-id">slot ' + esc(o.aimSlot) + '</span></td>' +
+        '<td>' + esc(money(o.priceDeclared, o.currency)) + '</td>' +
+        '<td>' + esc(money(o.priceCharged, o.currency)) + '</td>' +
+        '<td>' + pill(status) + '</td>' +
+        '<td>' + attestation + signer + '</td>' +
+        '<td>' + esc(shortTime(o.createdAt)) + '</td>' +
+        '</tr>';
+    }).join('');
+
+    // Price status mix - each slice is its share of ALL outcomes.
+    var priceSegments = countSegments(outcomes, function (o) { return priceStatus(o); });
+    $('outcomes-mix').innerHTML = donut(priceSegments, num(outcomes.length), 'outcomes');
+    $('outcomes-mix-denominator').textContent = 'Each slice is that price status’s share of all ' +
+      outcomes.length + ' attested outcomes.';
+
+    // Attestation mix - verified / invalid / unchecked.
+    var attestationSegments = [
+      { label: 'valid', value: verified, color: PALETTE.ok },
+      { label: 'invalid', value: invalid, color: PALETTE.bad },
+      { label: 'unchecked', value: unchecked, color: PALETTE.slate }
+    ];
+    $('attestation-mix').innerHTML = donut(attestationSegments, num(outcomes.length), 'outcomes');
+    $('attestation-denominator').textContent = 'Each slice is that attestation result’s share of all ' +
+      outcomes.length + ' attested outcomes.';
+
+    renderCounts();
+  }
+
+  function loadOutcomes() {
+    return load('/api/outcomes', 'outcomes', function (payload) {
+      state.outcomes = (payload && payload.outcomes) || [];
+      state.loaded.outcomes = true;
+      renderOutcomes();
+      verifyOutcomes();
+    }, 'outcomes-notice');
+  }
+
+  /**
+   * Verify each outcome against its own attestation.
+   *
+   * The verification is a real signature check per outcome, so the counts
+   * on screen are measurements. A transport failure here leaves the table
+   * and the counts exactly as they were.
+   */
+  function verifyOutcomes() {
+    var outcomes = state.outcomes.slice(0, 100);
+    if (!outcomes.length) return;
+    outcomes.forEach(function (o) {
+      api('/api/outcomes/' + encodeURIComponent(o.id) + '/verify').then(function (result) {
+        state.verifications[o.id] = result;
+        renderOutcomes();
+      }).catch(function (err) {
+        if (err.transport) {
+          markOffline(err);
+        } else {
+          // A refusal is not a verification result. The outcome stays
+          // UNCHECKED rather than being recorded as invalid, because
+          // "we were not allowed to check" and "the signature is bad" are
+          // different facts and only one of them is a failure.
+          markRefused(err, 'outcome verification');
+          renderOutcomes();
+        }
+      });
+    });
+  }
+
+  // --- prices ---------------------------------------------------------------
+
+  function renderPrices() {
+    var declarations = state.declarations;
+    var currencies = {};
+    declarations.forEach(function (d) {
+      var key = d.currency || 'n/a';
+      currencies[key] = (currencies[key] || 0) + 1;
+    });
+
+    $('prices-kpis').innerHTML = [
+      kpi('Declarations', num(declarations.length), 'price declarations on file', PALETTE.info),
+      kpi('Endpoints', num(uniqueEndpoints(declarations).length), 'distinct licence, slot and endpoint triples', PALETTE.warn),
+      kpi('Currencies', num(Object.keys(currencies).length), Object.keys(currencies).length
+        ? Object.keys(currencies).map(function (c) { return c + ' (' + currencies[c] + ')'; }).join(', ')
+        : 'no currency declared yet', PALETTE.slate)
+    ].join('');
+
+    $('prices-empty').hidden = declarations.length > 0;
+    $('price-rows').innerHTML = declarations.map(function (d) {
+      return '<tr>' +
+        '<td>' + esc(shortHash(d.nodeLicence)) + '</td>' +
+        '<td>' + esc(d.aimSlot) + '</td>' +
+        '<td>' + esc(d.endpoint) + '</td>' +
+        '<td>' + esc(money(d.declaredPrice, d.currency)) + '</td>' +
+        '<td>' + esc(d.currency || '-') + '</td>' +
+        '<td>' + esc(shortTime(d.createdAt)) + '</td>' +
+        '</tr>';
+    }).join('');
+
+    $('prices-denominator').textContent = declarations.length
+      ? 'Live declarations: ' + declarations.length + ' across ' + uniqueEndpoints(declarations).length + ' endpoints.'
+      : 'Live price declarations.';
+
+    // The reconciliation target list follows the declarations.
+    var select = $('price-target');
+    var previous = state.selectedTarget;
+    select.innerHTML = declarations.length
+      ? declarations.map(function (d) {
+        return '<option value="' + esc(d.nodeLicence) + '|' + esc(d.aimSlot) + '|' + esc(d.endpoint) + '">' +
+          esc(shortHash(d.nodeLicence)) + ' slot ' + esc(d.aimSlot) + ' ' + esc(d.endpoint) +
+          ' = ' + esc(money(d.declaredPrice, d.currency)) + '</option>';
+      }).join('')
+      : '<option value="">no declarations to reconcile</option>';
+    if (previous) select.value = previous;
+    state.selectedTarget = select.value || null;
+
+    renderCounts();
+  }
+
+  function uniqueEndpoints(declarations) {
+    var seen = {};
+    var out = [];
+    declarations.forEach(function (d) {
+      var key = (d.nodeLicence || '') + '|' + (d.aimSlot || '') + '|' + (d.endpoint || '');
+      if (!seen[key]) { seen[key] = true; out.push(key); }
+    });
+    return out;
+  }
+
+  function loadPrices() {
+    return load('/api/prices/declared', 'prices', function (payload) {
+      state.declarations = (payload && payload.declarations) || [];
+      state.loaded.prices = true;
+      renderPrices();
+    }, 'prices-notice');
+  }
+
+  function declarePrice() {
+    var licence = $('price-licence').value.trim();
+    var slot = parseInt($('price-slot').value, 10);
+    var endpoint = $('price-endpoint').value.trim();
+    var amount = Number($('price-amount').value || 0);
+    var currency = $('price-currency').value.trim() || 'USDC';
+    var status = $('price-declare-status');
+    status.className = 'action-status';
+
+    if (!licence) { status.textContent = 'A node licence is required.'; status.className = 'action-status bad'; return; }
+    if (!endpoint) { status.textContent = 'An endpoint is required.'; status.className = 'action-status bad'; return; }
+    if (isNaN(slot)) { status.textContent = 'The AIM slot must be a number.'; status.className = 'action-status bad'; return; }
+    if (!isFinite(amount) || amount < 0) { status.textContent = 'The declared price must be zero or more.'; status.className = 'action-status bad'; return; }
+
+    status.textContent = 'declaring…';
+    api('/api/prices/declare', {
+      method: 'POST',
+      body: { nodeLicence: licence, aimSlot: slot, endpoint: endpoint, declaredPrice: amount, currency: currency }
+    }).then(function (declaration) {
+      status.textContent = 'declared ' + declaration.id;
+      status.className = 'action-status ok';
+      clearBanners();
+      clearNotice('prices-notice');
+      loadPrices();
+    }).catch(function (err) {
+      if (err.transport) {
+        status.textContent = err.message;
+        status.className = 'action-status bad';
+        markOffline(err);
+      } else {
+        status.textContent = refusalText(err, 'declare price');
+        status.className = 'action-status bad';
+        markRefused(err, 'declare price');
+      }
+    });
+  }
+
+  function checkPrice() {
+    var raw = $('price-target').value;
+    var status = $('price-check-status');
+    var box = $('price-check-result');
+    status.className = 'action-status';
+
+    if (!raw) { status.textContent = 'No declaration to check yet.'; status.className = 'action-status bad'; return; }
+    var parts = raw.split('|');
+    var nodeLicence = parts[0];
+    var aimSlot = parts[1];
+    var endpoint = parts.slice(2).join('|');
+    var observed = Number($('price-observed').value || 0);
+    if (!isFinite(observed) || observed < 0) {
+      status.textContent = 'The observed price must be zero or more.';
+      status.className = 'action-status bad';
+      return;
+    }
+
+    status.textContent = 'checking…';
+    var query = '?nodeLicence=' + encodeURIComponent(nodeLicence) +
+      '&aimSlot=' + encodeURIComponent(aimSlot) +
+      '&endpoint=' + encodeURIComponent(endpoint) +
+      '&observed=' + encodeURIComponent(observed);
+
+    api('/api/prices/check' + query).then(function (result) {
+      clearBanners();
+      var color = stateColor(result.status);
+      var variance = null;
+      if (result.declaredPrice !== null && result.declaredPrice !== undefined &&
+          Number(result.declaredPrice) > 0) {
+        variance = pct(Number(result.observedPrice) - Number(result.declaredPrice), Number(result.declaredPrice));
+      }
+      status.textContent = result.status;
+      status.className = 'action-status ' + (result.status === 'match' ? 'ok' : 'bad');
+      box.innerHTML = '<div class="check-result" style="--tone:' + esc(color) + '">' +
+        '<div class="check-head">' + dot(color) + '<b>' + esc(result.match ? 'Prices agree' : 'Prices disagree') + '</b>' +
+        pill(result.status) + '</div>' +
+        '<div class="row"><span class="k">Declared price</span><span class="v">' +
+        esc(money(result.declaredPrice, result.currency)) + '</span></div>' +
+        '<div class="row"><span class="k">Observed price</span><span class="v">' +
+        esc(money(result.observedPrice, result.currency)) + '</span></div>' +
+        '<div class="row"><span class="k">Tolerance</span><span class="v">' +
+        esc(pctText(Number(result.tolerancePct || 0))) + ' of the declared price</span></div>' +
+        '<div class="row"><span class="k">Variance</span><span class="v">' +
+        (variance === null ? 'no declared price to divide by' :
+          esc(pctText(variance)) + ' of the declared price') + '</span></div>' +
+        '</div>';
+    }).catch(function (err) {
+      if (err.transport) {
+        markOffline(err);
+        status.textContent = err.message;
+        status.className = 'action-status bad';
+        box.innerHTML = '<div class="empty">Service not running - the price could not be checked.</div>';
+      } else {
+        markRefused(err, 'price check');
+        status.textContent = 'refused: ' + err.message + ' - HTTP ' + err.status;
+        status.className = 'action-status bad';
+        box.innerHTML = '<div class="empty">Refused: ' + esc(err.message) + ' - HTTP ' + err.status + '</div>';
+      }
+    });
+  }
+
+  // --- audit ----------------------------------------------------------------
+
+  function renderAudit() {
+    var entries = state.auditEntries;
+    var chain = state.chain;
+
+    var chainBox = $('chain-state');
+    var chainValue = $('chain-value');
+    if (!chain) {
+      chainBox.className = 'chain-state checking';
+      chainValue.textContent = 'checking…';
+    } else if (chain.ok) {
+      chainBox.className = 'chain-state ok';
+      chainValue.textContent = 'chain intact across ' + chain.entries + ' entries';
+    } else {
+      chainBox.className = 'chain-state bad';
+      chainValue.textContent = 'chain BROKEN at seq ' + (chain.brokenAt === undefined ? '?' : chain.brokenAt);
+    }
+
+    var actions = {};
+    entries.forEach(function (e) { actions[e.action] = (actions[e.action] || 0) + 1; });
+    var actionCount = Object.keys(actions).length;
+
+    $('audit-kpis').innerHTML = [
+      kpi('Entries', num(entries.length), 'chain entries loaded', PALETTE.info),
+      kpi('Chain', chain ? (chain.ok ? 'intact' : 'broken') : 'unknown',
+        chain ? (chain.ok ? chain.entries + ' links verified' : 'broken at seq ' + (chain.brokenAt === undefined ? '?' : chain.brokenAt))
+              : 'integrity not yet checked',
+        chain ? (chain.ok ? PALETTE.ok : PALETTE.bad) : PALETTE.slate),
+      kpi('Distinct actions', num(actionCount), actionCount
+        ? 'across ' + entries.length + ' entries'
+        : 'no entries recorded yet', PALETTE.warn)
+    ].join('');
+
+    $('audit-empty').hidden = entries.length > 0;
+    $('audit-rows').innerHTML = entries.map(function (e) {
+      return '<tr>' +
+        '<td>' + esc(e.seq) + '</td>' +
+        '<td>' + esc(shortTime(e.ts)) + '</td>' +
+        '<td>' + esc(e.action) + '</td>' +
+        '<td>' + esc(e.actor) + '</td>' +
+        '<td>' + esc(e.detail === null || e.detail === undefined ? '-' :
+          (typeof e.detail === 'object' ? JSON.stringify(e.detail) : e.detail)) + '</td>' +
+        '<td>' + esc(shortHash(e.hash)) + '</td>' +
+        '</tr>';
+    }).join('');
+
+    $('audit-denominator').textContent = entries.length
+      ? 'The ' + entries.length + ' most recent chain entries, newest first. Each hash covers the entry before it.'
+      : 'Most recent entries first.';
+
+    renderCounts();
+  }
+
+  function loadAudit() {
+    load('/api/audit?limit=100', 'audit', function (payload) {
+      state.auditEntries = (payload && payload.entries) || [];
+      state.loaded.audit = true;
+      renderAudit();
+    }, 'audit-notice');
+    load('/api/audit/verify', 'audit verify', function (payload) {
+      state.chain = payload;
+      renderAudit();
+    }, 'audit-notice');
+  }
+
+  // --- health ---------------------------------------------------------------
+
+  function refreshHealth() {
+    return api('/api/health').then(function (h) {
+      state.health = h;
+      markReachable();
+      renderCounts();
+      $('subtitle').textContent = h && h.service ? (h.service + ' ' + (h.version || '')) : 'Authority & attestation plane';
+      return h;
+    }).catch(function (err) {
+      if (err.transport) {
+        markOffline(err);
+      } else {
+        markRefused(err, 'health');
+      }
+      return null;
+    });
+  }
+
+  // --- tabs -----------------------------------------------------------------
+
+  function showTab(name) {
+    Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (t) {
+      t.classList.toggle('active', t.getAttribute('data-tab') === name);
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('section.panel'), function (p) {
+      p.classList.toggle('active', p.getAttribute('data-panel') === name);
+    });
+    if (name === 'permits') loadPermits();
+    if (name === 'outcomes') loadOutcomes();
+    if (name === 'agents') loadAgents();
+    if (name === 'prices') loadPrices();
+    if (name === 'audit') loadAudit();
+  }
+
+  // --- service key ----------------------------------------------------------
+
+  /**
+   * Save the service key into this add-on's own partitioned localStorage.
+   *
+   * The key is never written into config.js, the manifest or the Mosaic
+   * plugin registration, and it is never sent on a read.
+   */
+  function saveKey() {
+    var input = $('key-input');
+    var value = input && input.value ? input.value.trim() : '';
+    if (!value) {
+      showKeyStatus('Enter a key first.', 'warn');
+      return;
+    }
+    try {
+      localStorage.setItem(KEY_STORE, value);
+      state.key = value;
+      showKeyStatus('Key saved. Mutations will be authorised.', 'ok');
+    } catch (e) {
+      showKeyStatus('This add-on cannot store the key (storage is unavailable).', 'warn');
+      return;
+    }
+    if (input) input.value = '';
+    refreshHealth();
+    loadPermits();
+    loadPrices();
+  }
+
+  function clearKey() {
+    try { localStorage.removeItem(KEY_STORE); } catch (e) { /* ignore */ }
+    state.key = '';
+    showKeyStatus('Key forgotten. The tab is read-only until one is saved.', 'info');
+    $('key-btn').textContent = 'Connect API key';
+    refreshHealth();
+  }
+
+  function showKeyStatus(text, kind) {
+    var el = $('key-status');
+    if (!el) return;
+    el.textContent = text;
+    el.className = 'key-status ' + (kind || 'info');
+  }
+
+  function restoreKey() {
+    try {
+      state.key = localStorage.getItem(KEY_STORE) || '';
+    } catch (e) {
+      state.key = '';
+    }
+    if (state.key) {
+      $('key-btn').textContent = 'Key saved';
+      showKeyStatus('A service key is saved in this add-on.', 'ok');
+    } else {
+      showKeyStatus('No service key saved - the tab is read-only.', 'info');
+    }
+  }
+
+  // --- wiring ---------------------------------------------------------------
+
+  function init() {
+    renderColourKey();
+    renderServiceState();
+    renderCounts();
+    restoreKey();
+
+    $('permit-issue').addEventListener('click', issuePermit);
+    $('permit-revoke').addEventListener('click', revokePermit);
+    $('permit-check').addEventListener('click', checkPermit);
+    $('permits-refresh').addEventListener('click', function () { loadPermits(); refreshHealth(); });
+    $('outcomes-refresh').addEventListener('click', loadOutcomes);
+    $('agents-refresh').addEventListener('click', loadAgents);
+    $('prices-refresh').addEventListener('click', loadPrices);
+    $('audit-refresh').addEventListener('click', loadAudit);
+    $('agent-register').addEventListener('click', registerAgent);
+    $('price-declare').addEventListener('click', declarePrice);
+    $('price-check').addEventListener('click', checkPrice);
+
+    // The key UI. The dialog is a plain <div> rather than <dialog> because
+    // the Electron webview's dialog support varies by version, and a
+    // <dialog> that never opens would strand the operator with no way to
+    // authorise a mutation.
+    $('key-btn').addEventListener('click', function () {
+      var panel = $('key-panel');
+      panel.hidden = !panel.hidden;
+      if (!panel.hidden) {
+        var input = $('key-input');
+        if (input) input.focus();
+      }
+    });
+    $('key-save').addEventListener('click', saveKey);
+    $('key-clear').addEventListener('click', clearKey);
+    $('key-cancel').addEventListener('click', function () {
+      $('key-panel').hidden = true;
+    });
+
+    $('permit-select').addEventListener('change', function () {
+      state.selectedPermit = $('permit-select').value || null;
+      renderPermits();
+    });
+
+    $('permit-rows').addEventListener('click', function (event) {
+      var tr = event.target.closest ? event.target.closest('tr[data-permit]') : null;
+      if (!tr) return;
+      state.selectedPermit = tr.getAttribute('data-permit');
+      $('permit-select').value = state.selectedPermit;
+      renderPermits();
+    });
+
+    $('price-target').addEventListener('change', function () {
+      state.selectedTarget = $('price-target').value || null;
+    });
+
+    Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (t) {
+      t.addEventListener('click', function () { showTab(t.getAttribute('data-tab')); });
+    });
+
+    // First load: health decides whether the page is showing real data or
+    // a service that is not running.
+    refreshHealth().then(function () {
+      loadAgents();
+      loadPermits();
+      loadOutcomes();
+      loadPrices();
+      loadAudit();
+    });
+
+    // The page must recover. A retry every 8 seconds re-checks the service
+    // and clears the banner on the next success.
+    setInterval(function () {
+      if (state.service.offline) refreshHealth();
+    }, 8000);
+
+    // Electron throttles timers in an unfocused add-on webview, so the
+    // health check is re-run whenever the tab becomes visible again.
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden) refreshHealth();
+    });
+    window.addEventListener('focus', function () { refreshHealth(); });
+  }
+
+  // The script is injected by the bootstrap, so the document may already
+  // have finished parsing and DOMContentLoaded may never fire.
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+})();

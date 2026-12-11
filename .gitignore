@@ -1,0 +1,19 @@
+# Secrets and machine-local state.
+#
+# Everything in data/ is machine-local and MUST NOT be committed:
+#   identity.json   the Ed25519 signing identity
+#   api-key.json    the bootstrap API key
+#   mcp-key.json    the MCP integration's key
+#   *.db            the production database and its WAL sidecars
+#
+# A committed key would be a committed signing identity, and a committed
+# database would be a committed audit chain of someone else's machine.
+data/
+*.db
+*.db-shm
+*.db-wal
+
+node_modules/
+npm-debug.log*
+.DS_Store
+*.log

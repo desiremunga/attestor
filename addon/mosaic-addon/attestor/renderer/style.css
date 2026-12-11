@@ -1,0 +1,361 @@
+/* ==========================================================================
+   Attestor add-on renderer.
+
+   COLOUR IS A VOCABULARY, NOT DECORATION. Every colour below means one
+   specific thing and it is used for that meaning everywhere it appears:
+
+     green   -- good:        permit active, authority granted, attestation
+                               valid, price matched, chain intact
+     blue    -- informational: recorded, declared, submitted
+     amber   -- attention:   pending, expiring, undercharged
+     red     -- failed:      revoked, expired, overcharged, invalid
+                               signature, chain broken
+     slate   -- no data:     unverified, unknown, not applicable
+
+   The mapping lives in app.js as a fixed table of MEANINGS. It is never
+   derived from the order categories happen to appear in a response, so the
+   donut and the table can never disagree about what a colour means.
+
+   Every percentage chart states the denominator it divides by.
+
+   `hidden` is made authoritative here. An author rule such as
+   `.banner { display: flex }` beats the UA stylesheet's `[hidden] { display:
+   none }` regardless of specificity, which would leave a dismissed banner
+   painted over the page.
+   ========================================================================== */
+
+:root {
+  --bg: #0b0f14;
+  --surface: #121820;
+  --surface-2: #182029;
+  --surface-3: #1e2733;
+  --border: #232c38;
+  --fg: #e6edf3;
+  --muted: #8b98a5;
+  --accent: #37d39a;
+  --accent-2: #4aa8ff;
+  --radius: 10px;
+
+  /* --- the five meanings --- */
+  --ok:    #3ddc97;  --ok-bg:    rgba(61, 220, 151, 0.13);  --ok-line:    rgba(61, 220, 151, 0.40);
+  --info:  #4aa8ff;  --info-bg:  rgba(74, 168, 255, 0.13);  --info-line:  rgba(74, 168, 255, 0.40);
+  --warn:  #f5b942;  --warn-bg:  rgba(245, 185, 66, 0.13);  --warn-line:  rgba(245, 185, 66, 0.40);
+  --bad:   #ff6b6b;  --bad-bg:   rgba(255, 107, 107, 0.13); --bad-line:   rgba(255, 107, 107, 0.40);
+  --slate: #7d8a9a;  --slate-bg: rgba(125, 138, 154, 0.13); --slate-line: rgba(125, 138, 154, 0.40);
+
+  --series-1: #4aa8ff;
+  --series-2: #3ddc97;
+  --series-3: #f5b942;
+}
+
+* { box-sizing: border-box; }
+
+[hidden] { display: none !important; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+#app { display: flex; flex-direction: column; min-height: 100vh; }
+
+/* --- header --------------------------------------------------------------- */
+
+.bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  padding: 14px 20px; border-bottom: 1px solid var(--border); background: var(--surface);
+  flex-wrap: wrap;
+}
+.brand { display: flex; align-items: center; gap: 12px; }
+.mark {
+  width: 34px; height: 34px; border-radius: 9px; display: grid; place-items: center;
+  background: linear-gradient(135deg, var(--accent), var(--accent-2));
+  color: #06121a; font-weight: 800; font-size: 13px; letter-spacing: 0.04em;
+}
+.brand h1 { margin: 0; font-size: 16px; font-weight: 650; }
+.brand p { margin: 0; font-size: 12px; color: var(--muted); }
+.bar-right { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+
+/* Key counts, live, in the chrome. */
+.counts { display: flex; gap: 8px; flex-wrap: wrap; }
+.count-chip {
+  display: inline-flex; align-items: baseline; gap: 5px;
+  padding: 3px 9px; border-radius: 999px; font-size: 11px;
+  background: var(--surface-2); border: 1px solid var(--border); color: var(--muted);
+}
+.count-chip b { font-size: 13px; color: var(--tone, var(--fg)); font-variant-numeric: tabular-nums; }
+
+/* The service state is part of the chrome, so a blank tab and a down
+   service are distinguishable at a glance. */
+.service {
+  display: inline-flex; align-items: center; gap: 7px;
+  font-size: 12px; color: var(--muted);
+  padding: 4px 11px; border-radius: 999px; border: 1px solid var(--border);
+  background: var(--surface-2);
+}
+.service.ok { color: #9df0cd; border-color: var(--ok-line); background: var(--ok-bg); }
+.service.bad { color: #ffb0b0; border-color: var(--bad-line); background: var(--bad-bg); }
+.service.checking { color: var(--muted); }
+.service .dot { margin-right: 0; background: var(--muted); }
+.service.ok .dot { background: var(--ok); }
+.service.bad .dot { background: var(--bad); }
+
+/* --- the colour key strip -------------------------------------------------- */
+
+.strip {
+  display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+  padding: 8px 20px; border-bottom: 1px solid var(--border); background: var(--surface);
+  font-size: 11px; color: var(--muted);
+}
+.key-title {
+  text-transform: uppercase; letter-spacing: 0.05em; font-weight: 600; color: var(--fg);
+}
+.key-row { display: inline-flex; align-items: center; gap: 6px; }
+.key-row .swatch { margin-right: 0; }
+.key-name { color: var(--fg); font-weight: 600; }
+.key-what { color: var(--muted); }
+
+/* --- banners --------------------------------------------------------------- */
+
+/* Only a transport failure may use the offline banner. A refusal gets its
+   own amber banner, because the service DID answer. */
+.banner {
+  display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap;
+  margin: 12px 20px 0; padding: 10px 14px; border-radius: var(--radius);
+  font-size: 12px; border: 1px solid var(--border);
+}
+.banner.bad { background: var(--bad-bg); border-color: var(--bad-line); color: #ffb0b0; }
+.banner.warn { background: var(--warn-bg); border-color: var(--warn-line); color: #ffd98a; }
+.banner-title { font-weight: 700; }
+.banner-body { color: var(--fg); }
+.banner-note { color: var(--muted); }
+
+/* --- tabs ------------------------------------------------------------------ */
+
+.tabs { display: flex; gap: 2px; padding: 0 20px; border-bottom: 1px solid var(--border); background: var(--surface); overflow-x: auto; }
+.tab {
+  background: transparent; border: 0; border-bottom: 2px solid transparent;
+  color: var(--muted); padding: 10px 14px; cursor: pointer; font-size: 13px; white-space: nowrap;
+}
+.tab:hover { color: var(--fg); }
+.tab.active { color: var(--accent); border-bottom-color: var(--accent); }
+
+main { flex: 1; padding: 20px; }
+
+/* A tab panel is a `section.panel`. The panel lookup is scoped by
+   `section.panel[data-panel="..."]`, so the button's data-tab value and
+   the section's data-panel value never collide. */
+.panel { display: none; }
+.panel.active { display: block; }
+
+.panel-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.panel h3 { margin: 0 0 4px; font-size: 13px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+.panel-head h3 { margin-bottom: 0; }
+.denominator { margin: 0 0 14px; font-size: 11px; color: var(--muted); opacity: 0.9; }
+.actions { display: flex; gap: 8px; flex-wrap: wrap; }
+
+.card {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius); padding: 16px; margin-bottom: 16px;
+}
+.card h4 { margin: 0 0 4px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+.card .denominator { margin-bottom: 12px; }
+
+.split { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start; }
+@media (max-width: 940px) { .split { grid-template-columns: 1fr; } }
+
+/* --- KPI cards ------------------------------------------------------------- */
+
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(168px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.kpi {
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 14px 14px 12px 16px; position: relative; overflow: hidden;
+}
+/* The card's left edge carries its category colour - the same hue family
+   used for that category everywhere else. */
+.kpi::before {
+  content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 4px;
+  background: var(--tone, var(--slate));
+}
+.kpi .label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; }
+.kpi .value { font-size: 22px; font-weight: 680; margin-top: 4px; color: var(--tone, var(--fg)); }
+.kpi .sub { font-size: 11px; color: var(--muted); margin-top: 3px; }
+
+/* --- controls -------------------------------------------------------------- */
+
+button {
+  background: var(--accent); color: #06121a; border: 0; border-radius: 7px;
+  padding: 7px 13px; font-size: 13px; font-weight: 600; cursor: pointer;
+}
+button:hover { filter: brightness(1.08); }
+button.ghost { background: transparent; color: var(--muted); border: 1px solid var(--border); }
+button.ghost:hover { color: var(--fg); border-color: var(--muted); }
+button.primary { background: var(--accent); color: #06121a; }
+
+/* --- the service key panel --------------------------------------------------
+   A plain block rather than a <dialog>: the Electron webview's dialog
+   support varies by version, and a dialog that silently fails to open
+   would leave the operator with no way to authorise a mutation at all. */
+
+.key-panel {
+  padding: 14px 20px; background: var(--surface-2);
+  border-bottom: 1px solid var(--border);
+}
+.key-panel-inner { max-width: 720px; }
+.key-panel h3 { margin: 0 0 6px; font-size: 14px; color: var(--fg); }
+.key-help { margin: 0 0 10px; font-size: 12px; color: var(--muted); line-height: 1.5; }
+.key-help code {
+  background: var(--bg); border: 1px solid var(--border); border-radius: 4px;
+  padding: 1px 5px; font-size: 11px;
+}
+.key-panel input { width: 100%; max-width: 420px; margin-bottom: 10px; }
+.key-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.key-status { margin: 10px 0 0; font-size: 12px; color: var(--muted); }
+.key-status.ok { color: var(--ok); }
+.key-status.warn { color: var(--warn); }
+.key-status.info { color: var(--info); }
+
+input, select {
+  background: var(--bg); border: 1px solid var(--border); border-radius: 7px;
+  color: var(--fg); padding: 7px 10px; font-size: 13px; min-width: 130px;
+  font-family: inherit;
+}
+input:focus, select:focus { outline: none; border-color: var(--accent-2); }
+select { cursor: pointer; }
+
+.form-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 10px 12px; margin-bottom: 12px;
+}
+.form-grid > label {
+  display: flex; flex-direction: column; gap: 4px;
+  font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em;
+}
+.form-grid input, .form-grid select { width: 100%; min-width: 0; }
+.scope-box { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.scope-box .check {
+  display: inline-flex; align-items: center; gap: 5px;
+  text-transform: none; letter-spacing: 0; color: var(--fg); font-size: 12px;
+}
+.scope-box input[type="checkbox"] { min-width: 0; width: auto; }
+.scope-box input[type="text"] { flex: 1 1 140px; min-width: 120px; }
+
+.form-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.action-status { font-size: 12px; color: var(--muted); }
+.action-status.ok { color: var(--ok); }
+.action-status.bad { color: var(--bad); }
+
+/* --- tables ---------------------------------------------------------------- */
+
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+th { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.03em; }
+tbody tr:hover { background: var(--surface-2); }
+tbody tr.selected { background: rgba(74, 168, 255, 0.12); }
+tbody tr[data-permit] { cursor: pointer; }
+.sub-id { display: block; font-size: 11px; color: var(--muted); }
+
+/* --- pills ----------------------------------------------------------------- */
+
+/* A pill's colour is its STATE, and the state names map onto the five
+   meanings. These are the slugified forms of the API's state names. */
+.pill {
+  display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600;
+  border: 1px solid var(--border); background: var(--surface-2); color: var(--muted);
+}
+/* green - good */
+.pill.active, .pill.granted, .pill.valid, .pill.match, .pill.intact, .pill.ok {
+  color: #9df0cd; border-color: var(--ok-line); background: var(--ok-bg);
+}
+/* blue - informational */
+.pill.declared, .pill.submitted, .pill.recorded, .pill.info {
+  color: #bcdcff; border-color: var(--info-line); background: var(--info-bg);
+}
+/* amber - attention */
+.pill.pending, .pill.expiring, .pill.undercharge, .pill.partial {
+  color: #ffd98a; border-color: var(--warn-line); background: var(--warn-bg);
+}
+/* red - failed */
+.pill.revoked, .pill.expired, .pill.overcharge, .pill.invalid, .pill.broken,
+.pill.signature-mismatch, .pill.payload-tampered, .pill.unknown-signer,
+.pill.chain-broken, .pill.scope-mismatch, .pill.spend-cap-exceeded, .pill.agent-inactive,
+.pill.rejected, .pill.failed {
+  color: #ffb0b0; border-color: var(--bad-line); background: var(--bad-bg);
+}
+/* slate - no data */
+.pill.unverified, .pill.unknown, .pill.n-a, .pill.none, .pill.unchecked {
+  color: #b3bec9; border-color: var(--slate-line); background: var(--slate-bg);
+}
+
+/* --- small colour marks ---------------------------------------------------- */
+
+.dot {
+  display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+  margin-right: 6px; vertical-align: 1px; flex: 0 0 auto;
+}
+.swatch {
+  display: inline-block; width: 10px; height: 10px; border-radius: 3px;
+  margin-right: 7px; vertical-align: -1px; flex: 0 0 auto;
+}
+
+/* --- charts ---------------------------------------------------------------- */
+
+.donut-wrap { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
+.donut { width: 148px; height: 148px; flex: 0 0 auto; }
+.donut-main { fill: var(--fg); font-size: 16px; font-weight: 700; }
+.donut-sub  { fill: var(--muted); font-size: 9px; }
+.donut-wrap .legend { flex: 1 1 200px; min-width: 190px; }
+
+/* Legend rows carry the colour, the label, the absolute value and the share. */
+.legend { display: flex; flex-direction: column; gap: 5px; }
+.legend-item {
+  display: flex; align-items: center; gap: 7px; font-size: 12px;
+  padding: 3px 6px; border-radius: 6px; background: var(--surface-2);
+}
+.legend-label { flex: 1 1 auto; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.legend-val { color: var(--muted); font-variant-numeric: tabular-nums; }
+.legend-pct { font-weight: 700; font-variant-numeric: tabular-nums; min-width: 54px; text-align: right; }
+
+/* --- lists ----------------------------------------------------------------- */
+
+.empty { color: var(--muted); padding: 18px 4px; font-size: 13px; }
+.hint { color: var(--muted); font-size: 12px; margin: 8px 0 0; }
+
+.row { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 13px; align-items: center; }
+.row:last-child { border-bottom: 0; }
+.row .k { color: var(--muted); display: flex; align-items: center; gap: 6px; }
+.row .v { text-align: right; }
+
+/* A check result block - permit authority or price reconciliation. */
+.check-result {
+  margin-top: 12px; padding: 12px; border-radius: 9px;
+  background: var(--surface-2); border: 1px solid var(--border);
+  border-left: 3px solid var(--tone, var(--slate));
+}
+.check-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; flex-wrap: wrap; }
+
+/* --- the chain integrity banner --------------------------------------------- */
+
+.chain-state {
+  display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap;
+  padding: 12px 16px; border-radius: var(--radius); margin-bottom: 16px;
+  border: 1px solid var(--border); background: var(--surface);
+}
+.chain-state .chain-label {
+  font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted);
+}
+.chain-state .chain-value { font-size: 15px; font-weight: 680; }
+.chain-state.ok { border-color: var(--ok-line); background: var(--ok-bg); color: #9df0cd; }
+.chain-state.bad { border-color: var(--bad-line); background: var(--bad-bg); color: #ffb0b0; }
+.chain-state.checking { color: var(--muted); }
+
+/* --- footer ---------------------------------------------------------------- */
+
+.foot {
+  display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  padding: 10px 20px; border-top: 1px solid var(--border);
+  color: var(--muted); font-size: 11px;
+}
