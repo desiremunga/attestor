@@ -244,8 +244,8 @@ pretending to work.
 ## Tests
 
 ```bash
-npm test            # 123 integration + security checks against a scratch database
-npm run test:mcp    # 36 MCP end-to-end checks against its own scratch service
+npm test            # 139 integration + security checks against a scratch database
+npm run test:mcp    # 52 MCP end-to-end checks against its own scratch service
 npm run test:routes # 14 route-sweep checks, including every POST route's refusal path
 npm run test:all
 ```
