@@ -104,12 +104,16 @@ export function validateManifest(m, dirName) {
   if (m.minAppVersion !== undefined && (typeof m.minAppVersion !== 'string' || !SEMVER_RE.test(m.minAppVersion))) {
     errors.push('Invalid minAppVersion (must be valid semver)');
   }
-  if (m.ipcNamespace !== undefined) {
-    if (typeof m.ipcNamespace !== 'string' || !IPC_NAMESPACE_PATTERN.test(m.ipcNamespace)) {
-      errors.push(`Invalid ipcNamespace (must match ${IPC_NAMESPACE_PATTERN})`);
-    } else if (RESERVED_IPC_NAMESPACES.includes(m.ipcNamespace)) {
-      errors.push(`ipcNamespace "${m.ipcNamespace}" is reserved`);
-    }
+  // ipcNamespace is REQUIRED for a tab add-on. Mosaic's own loader rejects a
+  // manifest without it ("Invalid ipcNamespace: undefined"), so an optional
+  // check here would let a broken manifest through the installer and only
+  // fail later, inside Mosaic, where the add-on simply does not load.
+  if (m.ipcNamespace === undefined) {
+    errors.push('Missing ipcNamespace (required: Mosaic rejects a manifest without one)');
+  } else if (typeof m.ipcNamespace !== 'string' || !IPC_NAMESPACE_PATTERN.test(m.ipcNamespace)) {
+    errors.push(`Invalid ipcNamespace (must match ${IPC_NAMESPACE_PATTERN})`);
+  } else if (RESERVED_IPC_NAMESPACES.includes(m.ipcNamespace)) {
+    errors.push(`ipcNamespace "${m.ipcNamespace}" is reserved`);
   }
   if (m.mountPoint !== 'tab') {
     errors.push(`Unsupported mountPoint: ${JSON.stringify(m.mountPoint)} (v1 only supports "tab")`);

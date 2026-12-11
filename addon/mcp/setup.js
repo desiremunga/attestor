@@ -191,9 +191,13 @@ export function register() {
       'prove what an agent did; price reconciliation against a node licence\'s declared price_per_outcome; a ' +
       'hash-linked audit chain that makes the whole history tamper-evident; a proof-of-n^2-work EVIDENCE PACK for a ' +
       'node operator; and the licence-custody retention metric (retained humans x 1024 licences). ' +
-      'READ TOOLS: attestor_status, attestor_permit_check, attestor_verify_attestation, attestor_receipts, ' +
-      'attestor_price_check, attestor_proof_of_work, attestor_retained_users. ' +
-      'WRITE TOOLS (require an API key): attestor_permit_issue, attestor_permit_revoke, attestor_attest_outcome. ' +
+      'READ TOOLS: attestor_status, attestor_agents, attestor_permit_check, attestor_verify_attestation, ' +
+      'attestor_receipts, attestor_price_check, attestor_proof_of_work, attestor_retained_users. ' +
+      'WRITE TOOLS (require an API key): attestor_agent_register, attestor_permit_issue, attestor_permit_revoke, ' +
+      'attestor_attest_outcome, attestor_call_aim. ' +
+      'THE CORRECT RHYTHM: a permit can only be issued to a REGISTERED agent, so register the agent ' +
+      'first; then check the permit, then make the call THROUGH the permit with attestor_call_aim so ' +
+      'enforcement is not optional - the outcome is recorded and signed by construction. ' +
       'MONEY NEVER MOVES THROUGH THIS SERVER: there is no tool that executes a payment, settles an outcome, signs a ' +
       'transaction or pays a node. A 402 Payment Required is surfaced as a price observation and nothing is paid. ' +
       'The proof-of-work pack corroborates an operator\'s own claim; it does NOT compute the HyperCycle tilling score.',

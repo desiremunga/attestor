@@ -5,13 +5,18 @@
   "name": "Attestor",
   "description": "Authority and attestation plane for Mosaic agents: scoped revocable permits, signed outcome attestations, price reconciliation against declared prices, and a hash-linked audit chain.",
   "author": "Attestor",
+  "ipcNamespace": "attestor",
   "minAppVersion": "0.1.7",
   "mountPoint": "tab",
   "tab": {
     "label": "Attestor",
-    "icon": "ShieldCheck"
+    "icon": "ShieldCheck",
+    "order": 84
   },
   "renderer": {
     "entry": "renderer/index.html"
+  },
+  "updates": {
+    "checkMode": "manual"
   }
 }

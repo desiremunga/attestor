@@ -164,7 +164,7 @@ pretending to work.
 
 ```bash
 npm test          # 87 integration + security checks against a scratch database
-npm run test:mcp  # 24 MCP end-to-end checks against the running service
+npm run test:mcp  # 26 MCP end-to-end checks against its own scratch service
 npm run test:all
 ```
 
@@ -175,6 +175,43 @@ database path at import time.
 The MCP suite drives the server over stdio exactly as Mosaic does, and asserts
 the **tool name list first**, so a rename fails loudly rather than silently
 in the assistant's hands.
+
+It also spawns **its own API** on its own port against its own scratch
+database. That is not tidiness — Attestor never deletes evidence, so a test
+running against the operator's real database would leave permanent revoked
+permits and test receipts in a production audit chain that can never be
+cleaned up. Correct for the product, wrong for a test.
+
+Finally it reads Mosaic's own `mcp-plugins.json` and asserts that every
+`attestor_*` name in the registration description is a tool that exists. The
+registration description and the Vault box both name the tools in prose, and
+an agent reads that prose before choosing a tool — so a rename that misses
+those copies fails silently, in a live conversation, as a confusing error.
+
+---
+
+## Verified in the running application
+
+Not "the installer exited 0" — the actual app, inspected live.
+
+| Check | Result |
+| --- | --- |
+| Add-on mounts in Mosaic | `mosaic-addon://attestor/index.html` is a live webview target |
+| Sidebar entry | "Attestor" appears between the neighbouring add-ons |
+| `lastError` | **absent** — the app reports `activated: true` |
+| Renderer reaches the API | "service online", real counts, HTTP 200 from the `mosaic-addon://attestor` origin |
+| Origin guard | `mosaic-addon://attestor` is allowed; a foreign origin is refused |
+| Detached service | scheduled task `Attestor API`, `LastTaskResult = 0`, survives with no console |
+| MCP registration | 16 other plugins preserved, no credential in the plugin file |
+| Vault | box `box-1797026850691`, 6 entries, an ungranted agent is **denied** |
+
+The first version of the manifest had no `ipcNamespace`. Mosaic refused it
+with `Invalid ipcNamespace: undefined` and the add-on silently never appeared
+as a tab — the only evidence was a `lastError` string on the state entry.
+The installer had a validator, but it treated `ipcNamespace` as *optional*,
+so it reported "Manifest OK" on a manifest Mosaic would reject. The
+validator now requires the field, and a negative test proves it rejects a
+manifest without it.
 
 ---
 

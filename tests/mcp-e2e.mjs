@@ -174,8 +174,11 @@ async function main() {
     'attestor_call_aim',
   ];
   const missing = expected.filter((n) => !names.includes(n));
+  const extra = names.filter((n) => !expected.includes(n));
   check('the expected tool set is exposed', missing.length === 0,
     missing.length ? `missing: ${missing.join(', ')}` : `${expected.length}/${expected.length} tools`);
+  check('no unexpected tools are exposed', extra.length === 0,
+    extra.length ? `unexpected: ${extra.join(', ')}` : 'the surface is exactly the documented set');
 
   const call = async (name, args) => {
     const res = await client.callTool({ name, arguments: args });
@@ -331,6 +334,36 @@ async function main() {
   check('no tool claims it moved money',
     !/(transferred funds|settled the payment|payment sent|money moved)/i.test(allText),
     'no false money-movement claim');
+
+  // --- the registration must never drift from the server ------------------
+  // The tool set is asserted above. But the MCP REGISTRATION DESCRIPTION and
+  // the Vault box both name the tools in prose, and an agent reads that prose
+  // before choosing a tool. If the server's tools are renamed and the prose
+  // is not, the agent is told to call tools that no longer exist - and that
+  // fails silently, in a live conversation, as a confusing error.
+  // So: every attestor_* name in the registration must be a real tool.
+  let descText = '';
+  try {
+    const pluginsPath = path.join(
+      process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'),
+      'mosaic-companion',
+      'mcp-plugins.json',
+    );
+    const plugins = JSON.parse(fs.readFileSync(pluginsPath, 'utf8'));
+    const list = Array.isArray(plugins) ? plugins : (plugins.servers || plugins.plugins || []);
+    const entry = list.find((p) => p.name === 'attestor' || p.id === 'attestor');
+    descText = (entry && entry.description) || '';
+  } catch (err) {
+    check('the MCP registration names only real tools', false,
+      `could not read the MCP registration: ${err.message}`);
+  }
+  const named = [...new Set([...descText.matchAll(/attestor_[a-z_]+/g)].map((m) => m[0]))];
+  const unknown = named.filter((n) => !names.includes(n));
+  check('the MCP registration names only real tools',
+    !!descText && unknown.length === 0,
+    unknown.length
+      ? `stale names: ${unknown.join(', ')}`
+      : `${named.length} names, all of them real tools`);
 
   await client.close();
   await node.close();
