@@ -553,8 +553,8 @@ server.tool(
   'MUTATES STATE: calls a HyperCycle AIM node THROUGH the permit check, so enforcement is not optional. Attestor verifies the permit first, then calls the node, then records the outcome and signs the attestation - the receipt is produced by construction rather than asserted afterwards. Requires an API key. Attestor never moves money: a 402 Payment Required is surfaced as a price OBSERVATION, never paid, and the node is not settled with.',
   {
     permitId: z.string().describe('Permit that must authorise this call. If it does not, the call is refused and nothing reaches the node.'),
-    nodeUrl: z.string().describe('Base URL of the AIM node, e.g. http://127.0.0.1:8080.'),
-    nodeLicence: z.string().optional().describe('Node licence that serves the action.'),
+    nodeUrl: z.string().optional().describe('Base URL of the AIM node, e.g. http://127.0.0.1:8080. OPTIONAL when this instance is a node-side witness: it then defaults to the node it declared, so the operator configures the node once.'),
+    nodeLicence: z.string().optional().describe('Node licence that serves the action. OPTIONAL when this instance is a node-side witness: it then defaults to the declared licence. In node mode a licence other than the declared one is refused with DEPLOYMENT_MISMATCH.'),
     aimSlot: z.number().int().describe('HyperCycle AIM slot index to call.'),
     endpoint: z.string().describe('Endpoint path, e.g. /predict.'),
     method: z.string().optional().describe('HTTP method (default POST).'),
@@ -588,6 +588,20 @@ server.tool(
         `  chain hash : ${o.chainHash ?? 'n/a'}`,
         `  attestation: signed ${o.attestation?.signedAt ?? 'n/a'}`,
       ];
+      // THE WITNESS ROLE IS PART OF THE RECEIPT, so it is shown here. An agent
+      // reading this must be able to tell whose evidence it is holding.
+      const wit = o.witness ?? {};
+      if (wit.mode) {
+        body.push(
+          `  witness    : ${wit.mode}${wit.nodeLicence ? ` (node licence ${wit.nodeLicence})` : ''}` +
+          `${wit.declared ? '' : ' (role not explicitly declared)'}`,
+        );
+        body.push(
+          wit.mode === 'node'
+            ? '  evidence   : the NODE\'s evidence of what it executed. The role is this instance\'s own declaration.'
+            : '  evidence   : the BUYER\'s evidence of what the node returned to it.',
+        );
+      }
       if (rec && rec.status) {
         body.push(
           `  price      : declared ${num(rec.declaredPrice)} ${rec.currency ?? ''}  observed ${num(rec.observedPrice)} ${rec.currency ?? ''}  status ${rec.status}`.trimEnd(),
@@ -660,6 +674,132 @@ server.tool(
         '',
         'Read-only. Attestor never moves money.',
       ].join('\n');
+    }),
+);
+
+server.tool(
+  'attestor_deployment',
+  'Read-only: which side this Attestor instance is on. Returns the declared deployment mode - "buyer" (this instance observes a node it calls, so its receipts are the BUYER\'s evidence) or "node" (this instance IS the operator\'s own witness, so its receipts are the NODE\'s evidence of what it executed). Also reports the active proof scheme. It changes nothing.',
+  {},
+  async () =>
+    run(async () => {
+      const [d, p] = await Promise.all([api('/api/deployment'), api('/api/prover')]);
+      const witness = d.mode === 'node'
+        ? 'node-side - this instance is the operator\'s own witness, so its receipts are the node\'s evidence of what it executed.'
+        : 'buyer-side - this instance observes a node it calls, so its receipts are the buyer\'s evidence of what the node returned.';
+      const n = d.node || {};
+      const lines = [
+        `Deployment mode: ${(d.mode ?? 'buyer').toUpperCase()}${d.declared ? '' : ' (default; never explicitly declared)'}.`,
+        `  ${witness}`,
+        d.nodeLicence ? `  node licence: ${d.nodeLicence}` : '',
+        d.nodeUrl ? `  node url    : ${d.nodeUrl}` : '',
+        '',
+      ];
+      if (d.mode === 'node') {
+        lines.push(
+          `Node status: ${n.reachable ? 'LIVE' : (n.configured ? 'NOT RESPONDING' : 'NOT DECLARED')}` +
+          (n.latencyMs !== undefined && n.reachable ? ` (${n.latencyMs} ms)` : ''),
+        );
+        if (n.note) lines.push(`  ${n.note}`);
+        lines.push('', 'Readiness:');
+        for (const r of (d.readiness || [])) lines.push(`  - ${r}`);
+        lines.push('');
+      }
+      lines.push(
+        `Proof scheme: ${p.active ?? 'unknown'}${p.zk ? ' (zero-knowledge)' : ' (NOT zero-knowledge)'}.`,
+        `  disclosable fields: ${(p.disclosableFields ?? []).join(', ') || 'none reported'}`,
+        '',
+        d.caveat ?? '',
+        'Read-only: this call inspected state and changed nothing. Attestor never moves money.',
+      );
+      return lines.filter(Boolean).join('\n');
+    }),
+);
+
+server.tool(
+  'attestor_disclose',
+  'Read-only: produce a SELECTIVE DISCLOSURE of one attested outcome - release only the fields a counterparty needs, together with the issuer\'s signature over the full record so the recipient can check the disclosed fields. Phase 1 uses a local redaction scheme that is NOT zero-knowledge: it proves what was disclosed, not what was withheld. Requires an API key. It changes nothing.',
+  {
+    outcomeId: z.string().describe('Outcome id to disclose, e.g. out_… .'),
+    fields: z.array(z.string()).optional().describe('Field names to release. Omit to release every disclosable field. Disclosable fields: outcomeId, agentId, permitId, nodeLicence, aimSlot, endpoint, method, requestHash, resultHash, priceDeclared, priceCharged, currency, txId, signedAt.'),
+  },
+  async ({ outcomeId, fields }) =>
+    run(async () => {
+      const body = await api('/api/disclose', {
+        method: 'POST',
+        body: { outcomeId, ...(fields ? { fields } : {}) },
+      });
+      const d = body.disclosure ?? {};
+      const shown = d.disclosed ?? {};
+      const lines = Object.entries(shown)
+        .filter(([, v]) => v !== null && v !== undefined)
+        .map(([k, v]) => `  ${k.padEnd(14)}: ${typeof v === 'object' ? JSON.stringify(v) : v}`);
+      return [
+        `Disclosure for outcome ${outcomeId}.`,
+        `  scheme : ${d.scheme ?? 'unknown'}${d.zk ? ' (zero-knowledge)' : ' (NOT zero-knowledge)'}`,
+        '',
+        'Disclosed fields:',
+        ...(lines.length ? lines : ['  (none)']),
+        '',
+        `Withheld: ${(d.withheld ?? []).join(', ') || '(nothing withheld)'}`,
+        '',
+        d.note ?? '',
+        '',
+        body.verifiable ?? '',
+        'Read-only: this call disclosed an existing record and changed nothing. Attestor never moves money.',
+      ].join('\n');
+    }),
+);
+
+server.tool(
+  'attestor_deployment_set',
+  'MUTATES STATE: declares which side this instance is on - "buyer" (the buyer\'s client, calling a node) or "node" (the operator\'s own witness on their node manager). In "node" mode the nodeLicence is REQUIRED, because a node-side receipt that does not say which node it came from is not evidence about any node in particular. After declaring, every new receipt is signed with that role inside it. Requires an API key. Attestor never moves money.',
+  {
+    mode: z.enum(['buyer', 'node']).describe('"buyer" for the buyer-side client, "node" for the operator\'s own node-side witness.'),
+    nodeLicence: z.string().optional().describe('REQUIRED in "node" mode: the licence of the node this instance witnesses. A node-side witness may only sign receipts about this node.'),
+    nodeUrl: z.string().optional().describe('Optional in "node" mode: the URL of the node this instance witnesses. When set, calls to any other URL are refused with DEPLOYMENT_MISMATCH.'),
+  },
+  async ({ mode, nodeLicence, nodeUrl }) =>
+    run(async () => {
+      const d = await api('/api/deployment', {
+        method: 'POST',
+        body: { mode, ...(nodeLicence ? { nodeLicence } : {}), ...(nodeUrl ? { nodeUrl } : {}) },
+      });
+      const n = d.node || {};
+      const lines = [
+        `Deployment role DECLARED: ${(d.mode ?? mode).toUpperCase()}.`,
+        d.nodeLicence ? `  node licence: ${d.nodeLicence}` : '',
+        d.nodeUrl ? `  node url    : ${d.nodeUrl}` : '',
+        '',
+      ];
+      if (d.mode === 'node') {
+        lines.push(
+          `Node status: ${n.reachable ? 'LIVE' : (n.configured ? 'NOT RESPONDING' : 'NOT DECLARED')}` +
+          (n.latencyMs !== undefined && n.reachable ? ` (${n.latencyMs} ms)` : ''),
+        );
+        if (n.note) lines.push(`  ${n.note}`);
+        if (n.reachable) {
+          lines.push('', 'The witness is configured and its node is up. It will produce evidence now.');
+        } else {
+          lines.push(
+            '',
+            'The configuration is still correct. A node that is not up yet is not a configuration',
+            'error - when the node starts, this same installation produces evidence. Nothing is',
+            'rebuilt, redeployed or re-declared.',
+          );
+        }
+        lines.push('');
+      }
+      lines.push(
+        d.mode === 'node'
+          ? 'This instance is now the node operator\'s own witness. Its new receipts are the NODE\'s evidence of what it executed, and it will refuse to sign a receipt about any other node.'
+          : 'This instance is now the buyer-side client. Its receipts are the BUYER\'s evidence of what the node returned to it.',
+        '',
+        'This is the instance\'s OWN declaration. It is signed into every new receipt, so it cannot be changed unnoticed, but a verifier cannot independently prove the witness really is the node.',
+        'Existing receipts keep the role they were signed with.',
+        'Attestor never moves money.',
+      );
+      return lines.filter(Boolean).join('\n');
     }),
 );
 

@@ -150,6 +150,44 @@ ok('the heartbeat refuses a missing installId with 4xx',
   hbBad.status >= 400 && hbBad.status < 500,
   `${hbBad.status} ${(await hbBad.text()).slice(0, 90)}`);
 
+// The new POST routes are probed deliberately, with bodies that MUST be
+// refused. A malformed body that produces a 500 instead of a 4xx is the
+// exact class of defect this sweep exists to catch - the parameter-binding
+// bug that hid behind a valid-looking route.
+//
+// `expect` lists the acceptable clean refusals. Where a probe hits an
+// earlier validation first, more than one 4xx is acceptable - what matters
+// is that the answer is a refusal and never a server error.
+const postProbes = [
+  { path: '/api/deployment', body: { mode: 'not-a-mode' }, expect: [400] },
+  { path: '/api/deployment', body: {}, expect: [400] },
+  { path: '/api/deployment', body: { mode: 'node' }, expect: [400] },
+  { path: '/api/disclose', body: {}, expect: [400] },
+  // The outcome does not exist, so the lookup refuses it before the field
+  // list is ever examined. Both a 400 and a 404 are clean refusals.
+  { path: '/api/disclose', body: { outcomeId: 'probe_no_such_id' }, expect: [400, 404] },
+  { path: '/api/disclose', body: { outcomeId: 'probe_no_such_id', fields: 'not-an-array' }, expect: [400, 404] },
+];
+for (const probe of postProbes) {
+  let status = 0;
+  let body = '';
+  try {
+    const res = await fetch(`${API_BASE}${probe.path}`, {
+      method: 'POST',
+      headers: H,
+      body: JSON.stringify(probe.body),
+      signal: AbortSignal.timeout(8000),
+    });
+    status = res.status;
+    body = (await res.text()).slice(0, 160);
+  } catch (e) {
+    body = e.message;
+  }
+  ok(`POST ${probe.path} ${JSON.stringify(probe.body)} is refused cleanly`,
+    probe.expect.includes(status),
+    status === 0 ? body : `${status} ${body.slice(0, 90)}`);
+}
+
 stopService();
 
 console.log('');

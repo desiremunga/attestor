@@ -115,6 +115,29 @@ CREATE TABLE IF NOT EXISTS api_keys (
   created_at  TEXT NOT NULL
 );
 
+-- THE DEPLOYMENT ROLE OF THIS INSTANCE.
+--
+-- 'buyer' : this instance observes a node it calls. Its receipts are the
+--            BUYER'S evidence of what the node returned.
+-- 'node'  : this instance IS the node operator's own witness. Its receipts
+--            are the NODE'S evidence of what it executed.
+--
+-- The same code produces both; what differs is whose key signs and whose
+-- observations are recorded. The role is declared, stored and signed into
+-- every attestation, so a verifier can tell WHICH kind of evidence it is
+-- holding instead of having to guess from context.
+--
+-- The role is the witness's own declaration, not a third-party fact. A
+-- verifier checks the signature and reads the declared role; it cannot
+-- independently prove the witness really is the node.
+CREATE TABLE IF NOT EXISTS deployment (
+  id            INTEGER PRIMARY KEY CHECK (id = 1),
+  mode          TEXT NOT NULL DEFAULT 'buyer',
+  node_licence  TEXT,
+  node_url      TEXT,
+  declared_at   TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS audit (
   seq       INTEGER PRIMARY KEY AUTOINCREMENT,
   ts        TEXT NOT NULL,
@@ -299,6 +322,63 @@ export function verifyChain() {
     prevHash = row.hash;
   }
   return { ok: true, entries: rows.length, head: prevHash };
+}
+
+// ---------------------------------------------------------------------------
+// Deployment role
+// ---------------------------------------------------------------------------
+
+export const DEPLOYMENT_MODES = ['buyer', 'node'];
+
+/**
+ * The role this instance plays. Defaults to 'buyer' when nothing has been
+ * declared, so a fresh install is the buyer-side client until the operator
+ * says otherwise.
+ */
+export function getDeployment() {
+  const row = db.prepare('SELECT * FROM deployment WHERE id = 1').get();
+  if (!row) {
+    return {
+      mode: 'buyer',
+      nodeLicence: null,
+      nodeUrl: null,
+      declaredAt: null,
+      declared: false,
+    };
+  }
+  return {
+    mode: row.mode,
+    nodeLicence: row.node_licence,
+    nodeUrl: row.node_url,
+    declaredAt: row.declared_at,
+    declared: true,
+  };
+}
+
+/**
+ * Declare the role. In 'node' mode the instance must name the node it
+ * witnesses, because a node-side receipt that does not say WHICH node it
+ * came from is not evidence about any node in particular.
+ */
+export function setDeployment({ mode, nodeLicence = null, nodeUrl = null }) {
+  if (!DEPLOYMENT_MODES.includes(mode)) {
+    throw new Error(`Unknown deployment mode: ${mode}`);
+  }
+  if (mode === 'node' && !nodeLicence) {
+    throw new Error('A node-side witness must declare the node licence it witnesses.');
+  }
+  db.prepare(
+    `INSERT INTO deployment (id, mode, node_licence, node_url, declared_at)
+     VALUES (1, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET
+       mode = excluded.mode,
+       node_licence = excluded.node_licence,
+       node_url = excluded.node_url,
+       declared_at = excluded.declared_at`,
+  ).run(mode, nodeLicence, nodeUrl, nowIso());
+  const detail = { mode, nodeLicence, nodeUrl };
+  audit('deployment.declare', 'attestor', detail);
+  return getDeployment();
 }
 
 // ---------------------------------------------------------------------------
@@ -519,6 +599,7 @@ function rowToOutcome(row) {
     currency: row.currency,
     txId: row.tx_id,
     attestation: JSON.parse(row.attestation),
+    witness: JSON.parse(row.attestation)?.payload?.witness ?? { mode: 'buyer', nodeLicence: null, declared: false },
     paymentRequired: !!row.payment_required,
     createdAt: row.created_at,
     chainHash: row.chain_hash,
@@ -548,6 +629,7 @@ export function buildAttestationPayload(outcome, identity) {
     priceCharged: outcome.priceCharged ?? null,
     currency: outcome.currency ?? null,
     txId: outcome.txId ?? null,
+    witness: outcome.witness ?? { mode: 'buyer', nodeLicence: null, declared: false },
     issuedBy: identity.publicKeyB64,
     signedAt: new Date().toISOString(),
   };
@@ -599,12 +681,35 @@ export function verifyAttestation(attestation) {
   if (!ok) return { valid: false, reason: 'signature_mismatch', signer };
   const chain = verifyChain();
   if (!chain.ok) return { valid: false, reason: 'chain_broken', signer };
-  return { valid: true, reason: 'valid', signer };
+  // A VALID signature tells you the witness signed the claim. It does not
+  // tell you what KIND of witness produced it. Report that too, because a
+  // buyer-side observation and a node-side self-attestation are not the
+  // same kind of evidence even when both signatures check out.
+  const witness = payload.witness ?? { mode: 'buyer', nodeLicence: null, declared: false };
+  return {
+    valid: true,
+    reason: 'valid',
+    signer,
+    witness,
+    evidenceKind: witness.mode === 'node'
+      ? 'node-side: the operator\'s own instance attesting to what it executed'
+      : 'buyer-side: the buyer\'s instance attesting to what the node returned to it',
+    caveat: 'The witness role is the signer\'s own declaration. A valid signature proves the signer said it; it does not independently prove the signer is the node it names.',
+  };
 }
 
 export function createOutcome(input, identity) {
   const id = newId('out');
   const createdAt = nowIso();
+  // WHO IS WITNESSING. The deployment role travels with the receipt, so a
+  // verifier can tell a buyer's observation of a node from the node's own
+  // execution attestation. It is the witness's own declaration, and it says
+  // so - it is not a third-party attestation of the witness's identity.
+  const witness = {
+    mode: input.witnessMode ?? 'buyer',
+    nodeLicence: input.witnessNodeLicence ?? null,
+    declared: !!input.witnessDeclared,
+  };
   const draft = {
     id,
     agentId: input.agentId,
@@ -619,6 +724,7 @@ export function createOutcome(input, identity) {
     priceCharged: input.priceCharged ?? null,
     currency: input.currency ?? null,
     txId: input.txId ?? null,
+    witness,
   };
   const attestation = signPayload(buildAttestationPayload(draft, identity), identity);
   const chain = verifyChain();

@@ -46,9 +46,78 @@ never left the service.
 | Proof-of-n²-work **evidence pack** (corroboration, not the score) | `GET /api/proof-of-work` |
 | Hash-linked audit chain | `GET /api/audit`, `GET /api/audit/verify` |
 | Licence-custody retention metric | `GET /api/retention` |
-| 13 MCP tools for the assistant | `addon/mcp/server.js` |
+| Deployment role: buyer-side client or node-side witness | `GET /api/deployment`, `POST /api/deployment` |
+| Selective disclosure behind a prover seam (Phase 1: local redaction, **not** ZK) | `GET /api/prover`, `POST /api/disclose` |
+| 16 MCP tools for the assistant | `addon/mcp/server.js` |
 | Operator UI | `addon/mosaic-addon/attestor/renderer/` |
 | Agent knowledge | Mosaic Vault box "Attestor" |
+
+---
+
+## Deployment target: buyer-side client **and** node-side witness
+
+The same service is both. Nothing about the code differs between them —
+what differs is *whose key signs* and *whose observations are recorded*.
+
+| Mode | The instance is… | Its receipts are… |
+| --- | --- | --- |
+| `buyer` (default) | a Mosaic user running it locally, calling a node | the **buyer's** evidence of what the node returned to it |
+| `node` | the factory operator's own instance on their node manager | the **node's** evidence of what it executed |
+
+These are different kinds of evidence, and a recipient has to know which
+one they hold — a third party's testimony about a node is not the same as
+the node testifying about itself. So the role is **declared, stored, and
+signed into every receipt**; a verifier reads `payload.witness.mode` and
+knows what kind of evidence it has. `attestor_verify_attestation` reports it
+as `evidenceKind`.
+
+The role is the witness's **own declaration**. A valid signature proves the
+signer said it; it does not independently prove the signer really is the
+node it names. A node-side witness is also **restricted to its own declared
+node** — both the attestation route and the AIM call path refuse a receipt
+for any other node licence with `409 DEPLOYMENT_MISMATCH`.
+
+**Buyer-side first was the right call**, and it is what this machine runs.
+The node-side mode is the same binary on the operator's machine with the
+role declared; it needs a live HyperCycle node to exercise against, so it
+is implemented and enforced here but not verified end-to-end against a real
+node.
+
+### Node mode is plug and play
+
+When the node is live, the operator does **not** rebuild, redeploy or
+reconfigure anything. They declare the node once, and the same installation
+produces evidence from then on.
+
+```bash
+# Once, on the node manager:
+curl -X POST http://127.0.0.1:8850/api/deployment \
+  -H "Authorization: Bearer $KEY" \
+  -d '{"mode":"node","nodeLicence":"<the node licence>","nodeUrl":"http://<node-host>:<port>"}'
+```
+
+That one call:
+
+- **probes the node immediately** — a `GET /info` reachability check, and it
+  reports whether the node answered. Nothing else is touched: no AIM slot is
+  called, nothing is priced, no money moves.
+- **makes the node the default** — from then on `attestor_call_aim` needs no
+  `nodeUrl` and no `nodeLicence`. They are filled in from the declaration.
+  This is enforced in the server, not by convention: a node-side witness
+  pointed at a different node is refused with `409 DEPLOYMENT_MISMATCH`.
+- **makes the instance refuse other nodes** — a node-side receipt can only be
+  about the node its own instance runs.
+
+**A node that is down is a correct configuration, not an error.** The panel
+and the MCP both report `LIVE` / `NOT RESPONDING` and say plainly that the
+configuration is still correct and will produce evidence once the node
+starts. The distinction is deliberate: "not up yet" must never be mistaken
+for "misconfigured", because the response to those two is different — one
+waits, the other needs a rebuild.
+
+`GET /api/deployment` returns a `readiness` array naming exactly what is
+missing, if anything, and `ready: true` only when the licence is declared
+**and** the node answered.
 
 ---
 
@@ -89,9 +158,21 @@ reconciliation as *corroborating evidence*, and must never present its own
 count as the canonical score.
 
 **Midnight is the future identity and proof plane.** Selective disclosure and
-zero-knowledge proofs belong there. Phase 1 is designed so they can be added
-without a redesign, and Phase 1 does not depend on a prover being available.
-Midnight Passport was assessed and is not a buildable product dependency.
+zero-knowledge proofs belong there. Phase 1 ships the **seam** for them —
+`backend/lib/prover.js` — with one honest, non-ZK implementation behind it,
+so Phase 2 is a plug-in rather than a redesign. Phase 1 does not depend on
+a prover being available. Midnight Passport was assessed and is not a
+buildable product dependency.
+
+> **What Phase 1's disclosure actually proves.** `POST /api/disclose`
+> releases selected fields of a signed record together with the issuer's
+> signature over the **full** record. The recipient can therefore check that
+> the disclosed fields are the ones the issuer signed. The recipient
+> **cannot** check the withheld fields — the issuer could have signed
+> different hidden content. Closing that gap is exactly what a
+> zero-knowledge proof does, and it is Phase 2's job. The Phase 1 scheme is
+> named `local_redaction` and reports `zk: false`. Never describe it as a
+> zero-knowledge proof, a Midnight proof or a ZK disclosure.
 
 The three planes are deliberately separate:
 
@@ -163,8 +244,9 @@ pretending to work.
 ## Tests
 
 ```bash
-npm test          # 87 integration + security checks against a scratch database
-npm run test:mcp  # 26 MCP end-to-end checks against its own scratch service
+npm test            # 123 integration + security checks against a scratch database
+npm run test:mcp    # 36 MCP end-to-end checks against its own scratch service
+npm run test:routes # 14 route-sweep checks, including every POST route's refusal path
 npm run test:all
 ```
 

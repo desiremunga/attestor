@@ -89,7 +89,8 @@
   </div>
 
   <nav class="tabs" id="tabs">
-    <button class="tab active" data-tab="permits">Permits</button>
+    <button class="tab active" data-tab="deployment">Deployment</button>
+    <button class="tab" data-tab="permits">Permits</button>
     <button class="tab" data-tab="outcomes">Outcomes</button>
     <button class="tab" data-tab="agents">Agents</button>
     <button class="tab" data-tab="prices">Prices</button>
@@ -97,8 +98,95 @@
   </nav>
 
   <main id="main">
+    <!-- ================= DEPLOYMENT ================= -->
+    <section class="panel active" data-panel="deployment">
+      <div class="panel-head">
+        <h3>Deployment</h3>
+        <div class="actions">
+          <button id="deployment-refresh" class="ghost">Refresh</button>
+        </div>
+      </div>
+      <p class="denominator">
+        Which side this instance is on. The role is signed into every receipt, so a verifier
+        can tell a buyer's observation of a node from the node's own execution attestation.
+      </p>
+
+      <div class="kpis" id="deployment-kpis"></div>
+
+      <div class="notice" id="deployment-notice" hidden></div>
+
+      <div class="split">
+        <div class="card">
+          <h4>Current role</h4>
+          <div id="deployment-detail"></div>
+        </div>
+
+        <div class="card">
+          <h4>Declare the role</h4>
+          <p class="denominator">
+            This is the instance's own declaration. It is signed into every NEW receipt, so it
+            cannot be changed unnoticed - but a verifier cannot independently prove the witness
+            really is the node it names.
+          </p>
+          <div class="form-grid">
+            <label>Role
+              <select id="deployment-mode">
+                <option value="buyer">buyer - the buyer's client</option>
+                <option value="node">node - the operator's own witness</option>
+              </select>
+            </label>
+            <label>Node licence
+              <input id="deployment-licence" type="text" placeholder="required in node mode" />
+            </label>
+            <label>Node URL
+              <input id="deployment-url" type="text" placeholder="e.g. http://node-host:8080" />
+            </label>
+          </div>
+          <p class="denominator">
+            In node mode, declaring the licence and the URL once is the whole setup: calls then
+            default to that node, and this witness refuses to sign about any other node. The panel
+            reports whether the node is LIVE or merely down - a node that is down is still a
+            correct configuration, and nothing is rebuilt when it starts.
+          </p>
+          <div class="form-actions">
+            <button id="deployment-set">Declare role</button>
+            <span id="deployment-set-status" class="action-status"></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="split">
+        <div class="card">
+          <h4>Proof scheme</h4>
+          <div id="deployment-prover"></div>
+        </div>
+
+        <div class="card">
+          <h4>Disclose an outcome</h4>
+          <p class="denominator">
+            Release only the fields a counterparty needs, with the issuer's signature over the
+            full record. The Phase 1 scheme is issuer-side redaction, not a zero-knowledge
+            proof: it proves what was disclosed, not what was withheld.
+          </p>
+          <div class="form-grid">
+            <label>Outcome id
+              <input id="disclose-outcome" type="text" placeholder="out_…" />
+            </label>
+            <label>Fields
+              <input id="disclose-fields" type="text" placeholder="blank = all disclosable fields" />
+            </label>
+          </div>
+          <div class="form-actions">
+            <button id="disclose-run">Disclose</button>
+            <span id="disclose-status" class="action-status"></span>
+          </div>
+          <pre id="disclose-output" class="output"></pre>
+        </div>
+      </div>
+    </section>
+
     <!-- ================= PERMITS ================= -->
-    <section class="panel active" data-panel="permits">
+    <section class="panel" data-panel="permits">
       <div class="panel-head">
         <h3>Permits</h3>
         <div class="actions">

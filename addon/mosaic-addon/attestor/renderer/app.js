@@ -62,8 +62,10 @@
     verifications: {},
     selectedPermit: null,
     selectedTarget: null,
+    deployment: null,
+    prover: null,
     service: { reachable: false, refused: null, offline: false, label: 'checking…' },
-    loaded: { permits: false, outcomes: false, agents: false, prices: false, audit: false }
+    loaded: { permits: false, outcomes: false, agents: false, prices: false, audit: false, deployment: false }
   };
 
   // --- colour vocabulary ---------------------------------------------------
@@ -587,6 +589,191 @@
     $('permit-detail').innerHTML = rows.map(function (r) {
       return '<div class="row"><span class="k">' + esc(r[0]) + '</span><span class="v">' + r[1] + '</span></div>';
     }).join('');
+  }
+
+  // --- deployment role and the prover seam ---------------------------------
+
+  /**
+   * WHICH SIDE IS THIS INSTANCE ON?
+   *
+   * The role is the witness's own declaration, and it is signed into every
+   * receipt. This panel shows it plainly, caveat included - an operator who
+   * reads "node" here must not assume a third party confirmed it.
+   */
+  function loadDeployment() {
+    return load('/api/deployment', 'deployment', function (payload) {
+      state.deployment = payload || null;
+      state.loaded.deployment = true;
+      renderDeployment();
+    }, 'deployment-notice').then(function () {
+      // The prover status is a second, independent call. It is allowed to
+      // fail on its own without blanking the role, which is the more
+      // important half of this panel.
+      return api('/api/prover').then(function (p) {
+        state.prover = p || null;
+        renderDeployment();
+      }).catch(function () {
+        state.prover = null;
+        renderDeployment();
+      });
+    });
+  }
+
+  function renderDeployment() {
+    var d = state.deployment;
+    var p = state.prover;
+
+    if (!d) {
+      $('deployment-kpis').innerHTML = '';
+      $('deployment-detail').innerHTML =
+        '<div class="empty">The service has not reported a deployment role.</div>';
+      $('deployment-prover').innerHTML = '<div class="empty">No proof scheme reported.</div>';
+      return;
+    }
+
+    var isNode = d.mode === 'node';
+    var node = d.node || {};
+    $('deployment-kpis').innerHTML = [
+      kpi('Role', String(d.mode || 'buyer').toUpperCase(),
+        isNode ? 'this instance is the operator\'s own witness' : 'this instance observes a node it calls',
+        isNode ? PALETTE.warn : PALETTE.info),
+      kpi('Declared', d.declared ? 'yes' : 'default',
+        d.declared ? 'an operator declared this role' : 'no operator has declared it yet',
+        d.declared ? PALETTE.ok : PALETTE.slate),
+      isNode
+        ? kpi('Node', node.reachable ? 'LIVE' : (node.configured ? 'DOWN' : 'UNDECLARED'),
+          node.reachable
+            ? 'the declared node answered /info'
+            : (node.configured ? 'the declared node did not answer' : 'no node URL is declared'),
+          node.reachable ? PALETTE.ok : (node.configured ? PALETTE.bad : PALETTE.slate))
+        : kpi('Proof scheme', p ? (p.zk ? 'ZK' : 'redaction') : 'unknown',
+          p ? (p.zk ? 'zero-knowledge' : 'NOT zero-knowledge') : 'no scheme reported',
+          p && p.zk ? PALETTE.ok : PALETTE.warn)
+    ].join('');
+
+    var rows = [
+      ['Role', pill(d.mode || 'buyer')],
+      ['Declared', d.declared ? 'yes, at ' + shortTime(d.declaredAt) : 'no - defaulting to buyer'],
+      ['Node licence', d.nodeLicence || '-'],
+      ['Node URL', d.nodeUrl || '-'],
+      ['Evidence kind', isNode
+        ? 'the node\'s evidence of what it executed'
+        : 'the buyer\'s evidence of what the node returned']
+    ];
+    if (isNode) {
+      rows.push(['Node status', node.reachable
+        ? 'live - answered /info in ' + (node.latencyMs || 0) + ' ms'
+        : (node.configured ? 'not responding' : 'no node URL declared')]);
+    }
+    var detail = rows.map(function (r) {
+      return '<div class="row"><span class="k">' + esc(r[0]) + '</span><span class="v">' + r[1] + '</span></div>';
+    }).join('');
+    if (d.caveat) detail += '<p class="hint">' + esc(d.caveat) + '</p>';
+    if (isNode && (d.readiness || []).length) {
+      detail += '<p class="hint"><strong>Readiness</strong><br />' +
+        d.readiness.map(function (r) { return esc(r); }).join('<br />') + '</p>';
+    }
+    $('deployment-detail').innerHTML = detail;
+
+    if (p) {
+      var proverRows = [
+        ['Active scheme', p.active || '-'],
+        ['Zero-knowledge', p.zk ? 'yes' : 'no - issuer-side redaction'],
+        ['Disclosable fields', (p.disclosableFields || []).length + ' fields']
+      ];
+      var html = proverRows.map(function (r) {
+        return '<div class="row"><span class="k">' + esc(r[0]) + '</span><span class="v">' +
+          esc(String(r[1])) + '</span></div>';
+      }).join('');
+      var schemes = (p.provers || []).map(function (s) {
+        return '<div class="hint"><strong>' + esc(s.scheme) + '</strong> - ' + esc(s.label || '') +
+          (s.doesNotGuarantee && s.doesNotGuarantee.length
+            ? '<br />Does not guarantee: ' + esc(s.doesNotGuarantee.join(' '))
+            : '') + '</div>';
+      }).join('');
+      $('deployment-prover').innerHTML = html + schemes;
+    } else {
+      $('deployment-prover').innerHTML = '<div class="empty">No proof scheme reported.</div>';
+    }
+  }
+
+  /**
+   * Declare the role. This mutates state, so it needs the service key and
+   * it records an audit entry - it is not a local display toggle.
+   */
+  function declareDeployment() {
+    var mode = $('deployment-mode').value;
+    var licence = ($('deployment-licence').value || '').trim();
+    var url = ($('deployment-url').value || '').trim();
+    var status = $('deployment-set-status');
+    var body = { mode: mode };
+    if (licence) body.nodeLicence = licence;
+    if (url) body.nodeUrl = url;
+    status.textContent = 'declaring…';
+    status.className = 'action-status';
+    return api('/api/deployment', { method: 'POST', body: body }).then(function (d) {
+      // The node's live status is reported straight away, because "is my node
+      // up?" is the first question an operator has after declaring it - and
+      // because a node that is down is still a CORRECT configuration, which
+      // the wording has to make clear.
+      var n = d.node || {};
+      var extra = '';
+      if (d.mode === 'node') {
+        extra = n.reachable
+          ? ' - node LIVE'
+          : (n.configured ? ' - node NOT RESPONDING (configuration is still correct; it will work once the node is up)' : ' - no node URL declared');
+      }
+      status.textContent = 'declared: ' + (d.mode || mode) + extra;
+      status.className = 'action-status ok';
+      loadDeployment();
+    }).catch(function (err) {
+      status.textContent = 'refused: ' + (err.message || 'the service refused') +
+        (err.code ? ' (' + err.code + ')' : '');
+      status.className = 'action-status bad';
+      if (err.needsKey) {
+        showNotice('deployment-notice', 'warn',
+          'The service is online but this tab is not authorised for this request. ' +
+          'Use "Connect API key" to attach the service key.');
+      }
+    });
+  }
+
+  /**
+   * A selective disclosure. The output is shown raw because the point is to
+   * see exactly which fields were released and which were withheld.
+   */
+  function runDisclosure() {
+    var outcomeId = ($('disclose-outcome').value || '').trim();
+    var raw = ($('disclose-fields').value || '').trim();
+    var status = $('disclose-status');
+    var output = $('disclose-output');
+    if (!outcomeId) {
+      status.textContent = 'an outcome id is required';
+      status.className = 'action-status bad';
+      output.textContent = '';
+      return Promise.resolve();
+    }
+    var body = { outcomeId: outcomeId };
+    if (raw) {
+      body.fields = raw.split(',').map(function (f) { return f.trim(); }).filter(Boolean);
+    }
+    status.textContent = 'disclosing…';
+    status.className = 'action-status';
+    return api('/api/disclose', { method: 'POST', body: body }).then(function (payload) {
+      status.textContent = 'disclosed';
+      status.className = 'action-status ok';
+      output.textContent = JSON.stringify(payload, null, 2);
+    }).catch(function (err) {
+      status.textContent = 'refused: ' + (err.message || 'the service refused') +
+        (err.code ? ' (' + err.code + ')' : '');
+      status.className = 'action-status bad';
+      output.textContent = '';
+      if (err.needsKey) {
+        showNotice('deployment-notice', 'warn',
+          'The service is online but this tab is not authorised for this request. ' +
+          'Use "Connect API key" to attach the service key.');
+      }
+    });
   }
 
   function loadPermits() {
@@ -1150,6 +1337,7 @@
     Array.prototype.forEach.call(document.querySelectorAll('section.panel'), function (p) {
       p.classList.toggle('active', p.getAttribute('data-panel') === name);
     });
+    if (name === 'deployment') loadDeployment();
     if (name === 'permits') loadPermits();
     if (name === 'outcomes') loadOutcomes();
     if (name === 'agents') loadAgents();
@@ -1229,6 +1417,9 @@
     $('permits-refresh').addEventListener('click', function () { loadPermits(); refreshHealth(); });
     $('outcomes-refresh').addEventListener('click', loadOutcomes);
     $('agents-refresh').addEventListener('click', loadAgents);
+    $('deployment-refresh').addEventListener('click', function () { loadDeployment(); refreshHealth(); });
+    $('deployment-set').addEventListener('click', declareDeployment);
+    $('disclose-run').addEventListener('click', runDisclosure);
     $('prices-refresh').addEventListener('click', loadPrices);
     $('audit-refresh').addEventListener('click', loadAudit);
     $('agent-register').addEventListener('click', registerAgent);
@@ -1277,6 +1468,7 @@
     // First load: health decides whether the page is showing real data or
     // a service that is not running.
     refreshHealth().then(function () {
+      loadDeployment();
       loadAgents();
       loadPermits();
       loadOutcomes();
@@ -1290,12 +1482,31 @@
       if (state.service.offline) refreshHealth();
     }, 8000);
 
+    // THE ROLE CAN CHANGE WHILE THE PANEL IS OPEN.
+    //
+    // An agent can declare the deployment role through the MCP server, and
+    // the operator is then looking at a panel that says the old thing. That
+    // is how an operator ends up believing the wrong side is producing the
+    // receipts, so the panel re-reads the role on a timer.
+    //
+    // 15 seconds, not 2: the server caches the node probe for 10 seconds, so
+    // this cannot turn into a stream of requests against a node that is down.
+    setInterval(function () {
+      if (!state.service.offline && state.loaded.deployment) loadDeployment();
+    }, 15000);
+
     // Electron throttles timers in an unfocused add-on webview, so the
     // health check is re-run whenever the tab becomes visible again.
     document.addEventListener('visibilitychange', function () {
-      if (!document.hidden) refreshHealth();
+      if (!document.hidden) {
+        refreshHealth();
+        if (state.loaded.deployment) loadDeployment();
+      }
     });
-    window.addEventListener('focus', function () { refreshHealth(); });
+    window.addEventListener('focus', function () {
+      refreshHealth();
+      if (state.loaded.deployment) loadDeployment();
+    });
   }
 
   // The script is injected by the bootstrap, so the document may already

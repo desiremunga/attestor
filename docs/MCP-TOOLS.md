@@ -45,6 +45,8 @@ These work without a credential.
 | `attestor_price_check` | Reconcile an observed price against a declared one: match, overcharge, undercharge, unverified. |
 | `attestor_proof_of_work` | The proof-of-n²-work **evidence pack**. Corroborates an operator's own claim; does **not** compute the HyperCycle tilling score. |
 | `attestor_retained_users` | Licence-custody retention metric: installs, retained installs, `licencesPotential` (retained × 1024). |
+| `attestor_deployment` | Which side this instance is on: `buyer` or `node`, plus the active proof scheme. |
+| `attestor_disclose` | Selective disclosure of one attested outcome — the requested fields plus the issuer's signature over the full record. Phase 1 is local redaction, **not** zero-knowledge. |
 
 ## Mutating tools — these need an API key
 
@@ -54,6 +56,7 @@ These work without a credential.
 | `attestor_permit_revoke` | Revoke a permit. Immediate and irreversible. The record is retained with evidence, never deleted. |
 | `attestor_attest_outcome` | Record an attested outcome against a permit, producing the signed receipt. |
 | `attestor_call_aim` | Call a HyperCycle AIM node **through** the permit check. |
+| `attestor_deployment_set` | Declare which side this instance is on: `buyer` or `node`. In `node` mode the node licence is required. |
 
 ## `attestor_call_aim` — the enforcement path
 
@@ -85,6 +88,77 @@ Skipping step 1 makes the permit decorative. Skipping step 2 means nothing
 stops the call being made out of band. Skipping step 3 means no receipt can be
 produced.
 
+## Which side is this instance on?
+
+The same service is the **buyer-side client** and the **node-side witness**.
+Nothing about the code differs between them — what differs is *whose key
+signs* and *whose observations are recorded*.
+
+| Mode | The instance is… | Its receipts are… |
+| --- | --- | --- |
+| `buyer` (default) | a Mosaic user running it locally, calling a node | the **buyer's** evidence of what the node returned to it |
+| `node` | the factory operator's own instance on their node manager | the **node's** evidence of what it executed |
+
+These are **different kinds of evidence**, and a recipient has to know which
+one they are holding — a third party's testimony about a node is not the
+same as the node testifying about itself.
+
+So the role is **declared, stored, and signed into every receipt**. A
+verifier reads `payload.witness.mode` and knows what kind of evidence it
+has. `attestor_verify_attestation` reports it as `evidenceKind`.
+
+Two honest limits:
+
+- The role is the witness's **own declaration**. A valid signature proves
+  the signer said it; it does **not** independently prove the signer really
+  is the node it names.
+- A node-side witness may only sign about **its own declared node**. Both
+  the attestation route and the AIM call path refuse a receipt for any
+  other node licence, with `DEPLOYMENT_MISMATCH`.
+
+`attestor_deployment` reports the current role and the active proof scheme.
+
+### Node mode is plug and play
+
+`attestor_deployment_set` with `mode: 'node'`, a `nodeLicence` and a
+`nodeUrl` is the whole configuration step. After that:
+
+- `attestor_call_aim` needs **no** `nodeUrl` and **no** `nodeLicence` — they
+  default to the declared values, enforced server-side. A node-side witness
+  aimed at a different node is refused with `DEPLOYMENT_MISMATCH`.
+- `attestor_deployment` and `attestor_deployment_set` report the node's live
+  status: `LIVE` when it answered `/info`, `NOT RESPONDING` when it did not.
+- A node that is **down is a correct configuration, not an error**. Both
+  tools say so in as many words: the same installation produces evidence as
+  soon as the node starts, with nothing rebuilt, redeployed or re-declared.
+  Never report a down node as a failed configuration.
+- `attestor_call_aim` prints the `witness` line — the role and the node
+  licence — on every receipt, so an agent can always tell whose evidence it
+  is holding.
+
+## The prover seam
+
+`attestor_disclose` releases **selected fields** of one attested outcome,
+together with the issuer's signature over the **full** record.
+
+What Phase 1 guarantees, precisely:
+
+- **It does** let the recipient check the disclosed fields. The signature
+  covers the whole payload and the disclosure carries it, so the recipient
+  re-derives the hash and confirms the disclosed fields are the ones the
+  issuer signed.
+- **It does not** let the recipient check the **withheld** fields. The
+  issuer could have signed different hidden content.
+
+That second gap is what a zero-knowledge proof closes, and Phase 2 closes
+it by plugging a prover into the same interface — `backend/lib/prover.js`.
+The routes, the MCP tools and the renderer do not change; only the prover
+does.
+
+Phase 1 therefore ships **one** scheme, `local_redaction`, with `zk: false`.
+Never describe it as a zero-knowledge proof, a Midnight proof or a ZK
+disclosure. It is issuer-side redaction over a signed record.
+
 ## Credentials
 
 The key is **not** in the Mosaic plugin registration — that file is
@@ -102,9 +176,6 @@ automatically.
 
 ## What is deliberately absent
 
-- **No `attestor_disclose`.** Selective disclosure needs the Midnight proof
-  plane. Phase 1 is Ed25519 plus hashes plus receipts plus the hash chain, and
-  it does not depend on a prover being available. Designed now, proven later.
 - **No `attestor_leaderboard`.** The underlying metrics are already exposed
   through `attestor_receipts` and `attestor_retained_users`; a ranking view
   is a product surface, not a trust primitive.

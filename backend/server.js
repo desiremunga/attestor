@@ -32,12 +32,14 @@ import {
   db, ROOT, loadIdentity, nowIso, newId, sha256, canonicalJson,
   audit, verifyChain, counts,
   createAgent, getAgent, listAgents,
+  getDeployment, setDeployment, DEPLOYMENT_MODES,
   createPermit, getPermit, listPermits, revokePermit, checkPermit, addSpend,
   createOutcome, getOutcome, listOutcomes, verifyAttestation,
   declarePrice, listPriceDeclarations, reconcilePrice,
   touchRetention, retentionSummary, retentionDetail,
   issueApiKey, verifyApiKey, revokeApiKey, listApiKeys, registerApiKey,
 } from './lib/db.js';
+import { getProver, listProvers, DISCLOSABLE_FIELDS } from './lib/prover.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -266,6 +268,235 @@ app.get('/api/agents/:id', wrap(async (req, res) => {
 }));
 
 // ---------------------------------------------------------------------------
+// Deployment role
+// ---------------------------------------------------------------------------
+
+/*
+ * WHICH SIDE IS THIS INSTANCE ON?
+ *
+ * The same service is the buyer-side client (it calls a node and records
+ * what came back) and the node-side witness (it IS the operator's instance,
+ * signing what it executed). Nothing about the code differs - what differs
+ * is whose key signs and whose observations are recorded.
+ *
+ * Making the role explicit matters because the two produce DIFFERENT
+ * EVIDENCE, and a recipient has to know which they hold. A buyer-side
+ * receipt says "this buyer observed this node return this". A node-side
+ * receipt says "this operator's own instance executed this". The first is
+ * a third party's testimony about the node; the second is the node
+ * testifying about itself.
+ *
+ * The role is the witness's OWN declaration. A verifier can check the
+ * signature and read the declared role; it cannot independently prove the
+ * witness really is the node. The API says so rather than letting the
+ * word "attestation" imply more than it means.
+ */
+
+/*
+ * IS THE DECLARED NODE LIVE?
+ *
+ * The node-side witness is only useful when the node it witnesses is
+ * running. A node-side instance pointed at a node that is not up is not
+ * broken - the node may simply not have started yet - but the operator has
+ * to be able to SEE that, because a witness aimed at a dead node produces
+ * no evidence.
+ *
+ * This is what makes the node-side mode plug-and-play: declare the node
+ * once, and the panel reports whether that node is live and what it says
+ * about itself. Nothing has to be rebuilt, redeployed or reconfigured when
+ * the node comes up - the same installation simply starts producing
+ * evidence.
+ *
+ * The probe is a GET on the node's own /info. It is a reachability check
+ * and nothing more: it never calls an AIM slot, never prices anything and
+ * never moves money.
+ */
+/*
+ * THE NODE PROBE IS CACHED.
+ *
+ * The panel polls the deployment state, and every poll in node mode would
+ * otherwise be a fresh GET /info on the node. A node that is DOWN takes the
+ * full timeout to say so, so an uncached probe would queue up requests
+ * against a node that is already struggling. The cache keeps the panel
+ * responsive and keeps the pressure off the node.
+ *
+ * The TTL is short on purpose: an operator watching the panel wants to see
+ * the node come up promptly, and 10 seconds is a good compromise between
+ * that and not hammering a node.
+ */
+const NODE_PROBE_TTL_MS = 10_000;
+const nodeProbeCache = new Map();
+
+async function probeNode(nodeUrl) {
+  const base = String(nodeUrl || '').replace(/\/+$/, '');
+  if (!base) {
+    return {
+      configured: false,
+      reachable: false,
+      note: 'No node URL is declared, so this instance cannot report whether its node is live.',
+    };
+  }
+
+  const cached = nodeProbeCache.get(base);
+  if (cached && Date.now() - cached.at < NODE_PROBE_TTL_MS) {
+    return { ...cached.value, cached: true };
+  }
+
+  const started = Date.now();
+  let value;
+  try {
+    const res = await fetch(`${base}/info`, {
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(5000),
+    });
+    const text = await res.text();
+    let info = null;
+    try { info = text ? JSON.parse(text) : null; } catch { info = { raw: text.slice(0, 200) }; }
+    value = {
+      configured: true,
+      reachable: res.ok,
+      status: res.status,
+      latencyMs: Date.now() - started,
+      info,
+      note: res.ok
+        ? 'The declared node answered /info.'
+        : `The declared node answered /info with HTTP ${res.status}.`,
+    };
+  } catch (err) {
+    value = {
+      configured: true,
+      reachable: false,
+      status: 0,
+      latencyMs: Date.now() - started,
+      error: err.message,
+      note: 'The declared node did not answer. It may not be running yet - this instance is still correctly configured and will work once it is.',
+    };
+  }
+  nodeProbeCache.set(base, { at: Date.now(), value });
+  return value;
+}
+
+/*
+ * IS THE NODE-SIDE WITNESS READY TO PRODUCE EVIDENCE?
+ *
+ * Readiness is a report, not a gate. A node that is not up yet is not a
+ * misconfiguration - the operator declares the node once, and the same
+ * installation works the moment the node starts. Nothing is rebuilt,
+ * redeployed or re-declared at that point.
+ */
+function deploymentReadiness(deployment, node) {
+  if (deployment.mode !== 'node') return [];
+  return [
+    deployment.nodeLicence
+      ? 'The node licence this instance witnesses is declared.'
+      : 'MISSING: declare the node licence this instance witnesses.',
+    deployment.nodeUrl
+      ? 'The node URL is declared, so calls default to it and cannot be aimed at another node.'
+      : 'NOT DECLARED: calls must name their own node URL, and nothing stops this witness signing about a different node.',
+    node.reachable
+      ? 'The declared node is live and answered /info.'
+      : 'The declared node did not answer. The configuration is still correct - it will produce evidence once the node is up.',
+  ];
+}
+
+function deploymentReport(deployment, node, extra = {}) {
+  const isNode = deployment.mode === 'node';
+  return {
+    ...deployment,
+    ...extra,
+    modes: DEPLOYMENT_MODES,
+    node,
+    meaning: isNode
+      ? 'This instance is the node operator\'s own witness. Its receipts are the node\'s evidence of what it executed.'
+      : 'This instance observes a node it calls. Its receipts are the buyer\'s evidence of what the node returned.',
+    caveat: 'The role is the instance\'s own declaration. It is signed into every receipt, so it cannot be changed after the fact, but a verifier cannot independently prove the witness really is the node.',
+    ready: isNode ? !!(deployment.nodeLicence && node.reachable) : null,
+    readiness: deploymentReadiness(deployment, node),
+  };
+}
+
+app.get('/api/deployment', wrap(async (req, res) => {
+  const deployment = getDeployment();
+  const node = deployment.mode === 'node'
+    ? await probeNode(deployment.nodeUrl)
+    : {
+      configured: false,
+      reachable: false,
+      note: 'This is a buyer-side instance. It calls a node rather than being one, so there is no node of its own to report on.',
+    };
+  res.json(deploymentReport(deployment, node));
+}));
+
+app.post('/api/deployment', requireKey, wrap(async (req, res) => {
+  const mode = str(req.body?.mode, 'mode', { max: 20 });
+  if (!DEPLOYMENT_MODES.includes(mode)) {
+    throw bad(`mode must be one of: ${DEPLOYMENT_MODES.join(', ')}.`);
+  }
+  const nodeLicence = req.body?.nodeLicence ?? null;
+  const nodeUrl = req.body?.nodeUrl ?? null;
+  if (mode === 'node' && !nodeLicence) {
+    throw bad('A node-side witness must declare the nodeLicence it witnesses. A node-side receipt that does not say which node it came from is not evidence about any node in particular.');
+  }
+  if (mode === 'node' && nodeUrl !== null && typeof nodeUrl !== 'string') {
+    throw bad('nodeUrl must be a string.');
+  }
+  const stored = setDeployment({ mode, nodeLicence, nodeUrl });
+  // Probe immediately, so the operator learns RIGHT NOW whether the node
+  // they just pointed at is actually up. Declaring a dead node is still a
+  // valid declaration - the answer says so rather than pretending it is a
+  // failure.
+  const node = mode === 'node'
+    ? await probeNode(stored.nodeUrl)
+    : { configured: false, reachable: false, note: 'This is a buyer-side instance.' };
+  res.json(deploymentReport(stored, node));
+}));
+
+// ---------------------------------------------------------------------------
+// The prover seam
+// ---------------------------------------------------------------------------
+
+app.get('/api/prover', wrap(async (req, res) => {
+  const active = getProver();
+  res.json({
+    active: active.scheme,
+    zk: active.zk,
+    disclosableFields: DISCLOSABLE_FIELDS,
+    provers: listProvers(),
+    note: 'Phase 1 ships ONE prover: local_redaction, which is NOT zero-knowledge. It releases selected fields from a record the issuer already signed, and the disclosure carries that signature so the recipient can verify the disclosed fields. A zero-knowledge prover plugs into this same interface in Phase 2 - the routes, the MCP tools and the renderer do not change.',
+  });
+}));
+
+app.post('/api/disclose', requireKey, wrap(async (req, res) => {
+  const outcomeId = str(req.body?.outcomeId, 'outcomeId', { max: 80 });
+  const outcome = getOutcome(outcomeId);
+  if (!outcome) throw bad('No such outcome.', 'NOT_FOUND', 404);
+  const fields = req.body?.fields;
+  if (fields !== undefined && !Array.isArray(fields)) {
+    throw bad('fields must be an array of field names.');
+  }
+  const attestation = outcome.attestation ?? outcome.attestationJson ?? null;
+  const payload = attestation?.payload ?? attestation?.payloadJson ?? null;
+  if (!payload) throw bad('This outcome carries no attestation to disclose.', 'BAD_REQUEST', 400);
+  const prover = getProver(req.body?.scheme ?? null);
+  let disclosure;
+  try {
+    disclosure = prover.disclose(payload, fields);
+  } catch (err) {
+    throw bad(err.message, 'BAD_REQUEST', 400);
+  }
+  res.json({
+    outcomeId,
+    disclosure,
+    // The signature covers the FULL payload, so a recipient can recompute the
+    // hash and confirm the disclosed fields are the ones the issuer signed.
+    // That is what makes this checkable rather than merely plausible.
+    signature: attestation?.signature ?? null,
+    algorithm: attestation?.algorithm ?? null,
+    verifiable: 'Re-derive the hash over the full signed payload and verify the issuer\'s signature. The disclosed fields must match that payload.',
+  });
+}));
+
+// ---------------------------------------------------------------------------
 // Permits
 // ---------------------------------------------------------------------------
 
@@ -325,6 +556,23 @@ app.post('/api/outcomes', requireKey, wrap(async (req, res) => {
     const permit = getPermit(permitId);
     if (!permit) throw bad(`No permit "${permitId}".`, 'NOT_FOUND', 404);
   }
+  // The witness role travels with every receipt, including one attested
+  // directly rather than through the AIM call path.
+  const deployment = getDeployment();
+  // A node-side witness signs about ITS OWN node only - the same rule the
+  // AIM call path enforces. Otherwise a node-side instance could sign a
+  // receipt about somebody else's node and the receipt would still carry a
+  // valid signature.
+  if (deployment.mode === 'node'
+    && deployment.nodeLicence
+    && body.nodeLicence
+    && body.nodeLicence !== deployment.nodeLicence) {
+    throw bad(
+      `This instance is a node-side witness for node licence ${deployment.nodeLicence}, so it cannot produce a receipt for ${body.nodeLicence}. A node-side receipt must be about the node its own instance runs.`,
+      'DEPLOYMENT_MISMATCH',
+      409,
+    );
+  }
   res.status(201).json(createOutcome({
     agentId,
     permitId,
@@ -339,6 +587,9 @@ app.post('/api/outcomes', requireKey, wrap(async (req, res) => {
     currency: body.currency ?? null,
     txId: body.txId ?? null,
     paymentRequired: body.paymentRequired ?? false,
+    witnessMode: deployment.mode,
+    witnessNodeLicence: deployment.mode === 'node' ? (deployment.nodeLicence ?? body.nodeLicence ?? null) : null,
+    witnessDeclared: deployment.declared,
   }, identity));
 }));
 
@@ -382,8 +633,28 @@ app.get('/api/outcomes/:id/verify', wrap(async (req, res) => {
 app.post('/api/call/aim', requireKey, wrap(async (req, res) => {
   const body = req.body ?? {};
   const permitId = str(body.permitId, 'permitId', { max: 80 });
-  const nodeUrl = str(body.nodeUrl, 'nodeUrl', { max: 300 });
-  const nodeLicence = body.nodeLicence ?? null;
+
+  // WHICH SIDE IS MAKING THIS RECEIPT?
+  //
+  // A node-side witness is the operator's OWN instance. It may only attest
+  // about the node it declared. Without this check a node-side instance
+  // could sign a receipt about somebody else's node and the receipt would
+  // still carry a valid signature - the signature would just be saying
+  // something different from what a reader assumes it means.
+  const deployment = getDeployment();
+
+  // IN NODE MODE THE DECLARED NODE IS THE DEFAULT.
+  //
+  // This is what makes the node-side mode plug-and-play. The operator
+  // configures the node ONCE - licence, URL, role - and every later call
+  // goes to that node and names that licence without repeating either.
+  // When the node comes up, nothing is rebuilt, redeployed or re-declared;
+  // the same installation starts producing evidence.
+  const nodeUrl = body.nodeUrl ?? (deployment.mode === 'node' ? deployment.nodeUrl : null);
+  if (!nodeUrl) {
+    throw bad('nodeUrl is required.');
+  }
+  const nodeLicence = body.nodeLicence ?? (deployment.mode === 'node' ? deployment.nodeLicence : null);
   const aimSlot = num(body.aimSlot, 'aimSlot', { integer: true, min: 0 });
   const endpoint = str(body.endpoint, 'endpoint', { max: 200 });
   const method = String(body.method ?? 'POST').toUpperCase();
@@ -399,6 +670,27 @@ app.post('/api/call/aim', requireKey, wrap(async (req, res) => {
     );
     err.permitCheck = check;
     throw err;
+  }
+
+  if (deployment.mode === 'node') {
+    if (deployment.nodeLicence && nodeLicence && nodeLicence !== deployment.nodeLicence) {
+      throw bad(
+        `This instance is a node-side witness for node licence ${deployment.nodeLicence}, so it cannot produce a receipt for ${nodeLicence}. A node-side receipt must be about the node its own instance runs.`,
+        'DEPLOYMENT_MISMATCH',
+        409,
+      );
+    }
+    if (deployment.nodeUrl) {
+      const declared = deployment.nodeUrl.replace(/\/+$/, '');
+      const actual = nodeUrl.replace(/\/+$/, '');
+      if (declared !== actual) {
+        throw bad(
+          `This instance is a node-side witness for ${declared}, so it cannot produce a receipt for ${actual}.`,
+          'DEPLOYMENT_MISMATCH',
+          409,
+        );
+      }
+    }
   }
 
   const url = `${nodeUrl.replace(/\/+$/, '')}/aim/${aimSlot}${endpoint.startsWith('/') ? '' : '/'}${endpoint}`;
@@ -482,6 +774,9 @@ app.post('/api/call/aim', requireKey, wrap(async (req, res) => {
     currency: reconciliation.currency ?? 'USDC',
     txId,
     paymentRequired,
+    witnessMode: deployment.mode,
+    witnessNodeLicence: deployment.mode === 'node' ? (deployment.nodeLicence ?? nodeLicence) : null,
+    witnessDeclared: deployment.declared,
   }, identity);
 
   if (observed && check.permit.spendCap > 0) {

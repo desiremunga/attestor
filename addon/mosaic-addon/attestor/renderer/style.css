@@ -322,6 +322,23 @@ tbody tr[data-permit] { cursor: pointer; }
 /* --- lists ----------------------------------------------------------------- */
 
 .empty { color: var(--muted); padding: 18px 4px; font-size: 13px; }
+
+/* A raw service payload, e.g. a selective disclosure. */
+.output {
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  max-height: 260px;
+  overflow: auto;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--fg);
+}
+.output:empty { display: none; }
 .hint { color: var(--muted); font-size: 12px; margin: 8px 0 0; }
 
 .row { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 13px; align-items: center; }

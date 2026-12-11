@@ -172,6 +172,9 @@ async function main() {
     'attestor_proof_of_work',
     'attestor_retained_users',
     'attestor_call_aim',
+    'attestor_deployment',
+    'attestor_disclose',
+    'attestor_deployment_set',
   ];
   const missing = expected.filter((n) => !names.includes(n));
   const extra = names.filter((n) => !expected.includes(n));
@@ -327,13 +330,155 @@ async function main() {
     !retention.isError && /licencesPotential/.test(retention.text),
     retention.isError ? retention.text.slice(0, 160) : (retention.text.match(/licencesPotential\s+: \S+/) || [''])[0]);
 
+  // --- deployment role and disclosure --------------------------------------
+
+  console.log('\nDeployment role and the prover seam:');
+  const deployment = await call('attestor_deployment', {});
+  check('attestor_deployment reports the deployment mode',
+    !deployment.isError && /Deployment mode/i.test(deployment.text),
+    deployment.isError ? deployment.text.slice(0, 160) : (deployment.text.match(/Deployment mode:.*/) || [''])[0]);
+  check('attestor_deployment names the buyer-side default',
+    /BUYER/i.test(deployment.text),
+    (deployment.text.match(/Deployment mode:.*/) || [''])[0]);
+  check('attestor_deployment reports the proof scheme',
+    /Proof scheme/i.test(deployment.text),
+    (deployment.text.match(/Proof scheme:.*/) || [''])[0]);
+  check('attestor_deployment says the Phase 1 scheme is not zero-knowledge',
+    /NOT zero-knowledge/i.test(deployment.text),
+    (deployment.text.match(/Proof scheme:.*/) || [''])[0]);
+  check('attestor_deployment states the role is a self-declaration',
+    /own declaration/i.test(deployment.text),
+    'the caveat is present');
+
+  const disclosure = await call('attestor_disclose', {
+    outcomeId: outcomeId,
+    fields: ['outcomeId', 'priceCharged'],
+  });
+  check('attestor_disclose produces a disclosure',
+    !disclosure.isError && /Disclosure for outcome/i.test(disclosure.text),
+    disclosure.isError ? disclosure.text.slice(0, 160) : (disclosure.text.match(/Disclosure for outcome.*/) || [''])[0]);
+  check('attestor_disclose releases only the requested fields',
+    /priceCharged/.test(disclosure.text) && !/resultHash\s+:/.test(disclosure.text),
+    'the withheld fields are absent');
+  check('attestor_disclose names what it withheld',
+    /Withheld:/.test(disclosure.text),
+    (disclosure.text.match(/Withheld:.*/) || [''])[0]);
+  check('attestor_disclose does not claim to be zero-knowledge',
+    /NOT zero-knowledge/i.test(disclosure.text),
+    'the scheme is labelled honestly');
+
+  // Declaring the role changes what the receipts say, so it is exercised and
+  // then put back. The role is checked through attestor_deployment, which is
+  // what an operator or an agent would actually read.
+  const setNode = await call('attestor_deployment_set', {
+    mode: 'node',
+    nodeLicence: 'e2e-node-licence',
+  });
+  check('attestor_deployment_set declares a node-side witness',
+    !setNode.isError && /DECLARED: NODE/i.test(setNode.text),
+    setNode.isError ? setNode.text.slice(0, 160) : (setNode.text.match(/Deployment role.*/) || [''])[0]);
+  check('attestor_deployment_set states the node restriction',
+    /refuse to sign a receipt about any other node/i.test(setNode.text),
+    'the restriction is stated');
+  check('attestor_deployment_set calls the role a self-declaration',
+    /OWN declaration/i.test(setNode.text),
+    'the caveat is present');
+
+  const afterSet = await call('attestor_deployment', {});
+  check('the declared role is reported back',
+    /Deployment mode: NODE/i.test(afterSet.text),
+    (afterSet.text.match(/Deployment mode:.*/) || [''])[0]);
+
+  const setBack = await call('attestor_deployment_set', { mode: 'buyer' });
+  check('the role can be set back to buyer-side',
+    !setBack.isError && /DECLARED: BUYER/i.test(setBack.text),
+    setBack.isError ? setBack.text.slice(0, 160) : (setBack.text.match(/Deployment role.*/) || [''])[0]);
+
+  // --- node-side plug and play ---------------------------------------------
+  //
+  // THE POINT OF NODE MODE: the operator configures the node ONCE and then
+  // every call works without repeating the configuration. The proof is a call
+  // that omits the node URL entirely and still reaches the declared node.
+  console.log('\nNode-side plug and play:');
+
+  const declareNode = await call('attestor_deployment_set', {
+    mode: 'node',
+    nodeLicence: 'fake-licence',
+    nodeUrl: node.url,
+  });
+  check('a node-side witness can be pointed at a live node',
+    !declareNode.isError && /DECLARED: NODE/i.test(declareNode.text),
+    declareNode.isError ? declareNode.text.slice(0, 160) : (declareNode.text.match(/Deployment role.*/) || [''])[0]);
+  check('the operator is told the node is LIVE',
+    /Node status: LIVE/i.test(declareNode.text),
+    (declareNode.text.match(/Node status:.*/) || [''])[0]);
+  check('a live node means the witness is producing evidence now',
+    /produce evidence now/i.test(declareNode.text),
+    'the readiness line is present');
+
+  const plugPermit = await call('attestor_permit_issue', {
+    agentId: AGENT,
+    aimSlot: SLOT,
+    endpoint: '/predict',
+    scope: ['read', 'write'],
+    expiryAt: '2028-01-01T00:00:00Z',
+    spendCap: 10,
+    currency: 'USDC',
+  });
+  const plugPermitId = (plugPermit.text.match(/Permit (prm_\S+)/) || [])[1];
+  check('a permit is issued for the node-side call', !!plugPermitId, plugPermitId || 'none');
+
+  const beforePlug = node.received.length;
+  const plugCall = await call('attestor_call_aim', {
+    permitId: plugPermitId,
+    // NO nodeUrl AND NO nodeLicence - the declared ones must be used.
+    aimSlot: SLOT,
+    endpoint: '/predict',
+    method: 'POST',
+    payload: { input: 'plug and play' },
+  });
+  check('a node-side call with NO nodeUrl still succeeds',
+    !plugCall.isError && /attested/i.test(plugCall.text),
+    plugCall.isError ? plugCall.text.slice(0, 200) : (plugCall.text.match(/outcome\s+: \S+/) || [''])[0]);
+  check('the call reached the DECLARED node', node.received.length > beforePlug,
+    `${node.received.length - beforePlug} new request(s) to the fake node`);
+  check('the receipt is a node-side receipt',
+    /witness\s+:\s+node/i.test(plugCall.text),
+    (plugCall.text.match(/witness\s+:.*/) || [''])[0]);
+  check('the receipt names the declared node licence',
+    /fake-licence/.test(plugCall.text),
+    'the licence is in the receipt');
+
+  // A node that is down is still a CORRECT configuration. The operator has to
+  // be able to tell "not up yet" apart from "misconfigured", because nothing
+  // is rebuilt when the node finally starts.
+  const declareDead = await call('attestor_deployment_set', {
+    mode: 'node',
+    nodeLicence: 'fake-licence',
+    nodeUrl: 'http://127.0.0.1:1',
+  });
+  check('declaring a node that is down is accepted',
+    !declareDead.isError && /DECLARED: NODE/i.test(declareDead.text),
+    declareDead.isError ? declareDead.text.slice(0, 160) : 'accepted');
+  check('the operator is told the node is NOT RESPONDING',
+    /Node status: NOT RESPONDING/i.test(declareDead.text),
+    (declareDead.text.match(/Node status:.*/) || [''])[0]);
+  check('a node that is down is reported as not an error',
+    /Nothing is\s+rebuilt, redeployed or re-declared/i.test(declareDead.text),
+    'the reassurance line is present');
+
+  await call('attestor_deployment_set', { mode: 'buyer' });
+
   // --- the safety property --------------------------------------------------
 
   console.log('\nSafety property:');
-  const allText = [status.text, issued.text, called.text, receipts.text, prices.text, pow.text].join('\n');
+  const allText = [status.text, issued.text, called.text, receipts.text, prices.text, pow.text, deployment.text, disclosure.text, setNode.text, setBack.text, declareNode.text, plugCall.text, declareDead.text].join('\n');
   check('no tool claims it moved money',
     !/(transferred funds|settled the payment|payment sent|money moved)/i.test(allText),
     'no false money-movement claim');
+  check('no tool claims a zero-knowledge proof',
+    !/(is a zero-knowledge proof|zero-knowledge proof produced|zk proof)/i.test(allText),
+    'the Phase 1 scheme is not described as ZK');
 
   // --- the registration must never drift from the server ------------------
   // The tool set is asserted above. But the MCP REGISTRATION DESCRIPTION and

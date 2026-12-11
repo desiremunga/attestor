@@ -23,6 +23,7 @@
  */
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -279,7 +280,270 @@ try {
   check('the unknown signer failure is named', unknownSigner.reason === 'unknown_signer', `reason ${unknownSigner.reason}`);
 
   // -------------------------------------------------------------------------
-  console.log('\n[6] price reconciliation');
+  console.log('\n[6] deployment role and the prover seam');
+  // -------------------------------------------------------------------------
+  //
+  // WHICH SIDE IS THIS INSTANCE ON? The same service is the buyer-side
+  // client and the node-side witness; what differs is whose key signs and
+  // whose observations are recorded. The role travels inside the signed
+  // payload, so a verifier can tell the two kinds of evidence apart.
+
+  const depDefault = await api('/api/deployment');
+  check('the deployment role defaults to buyer', depDefault.body?.mode === 'buyer', `got ${depDefault.body?.mode}`);
+  check('the default role is reported as undeclared', depDefault.body?.declared === false);
+  check('the deployment route states what buyer-side evidence means',
+    typeof depDefault.body?.meaning === 'string' && /buyer/i.test(depDefault.body.meaning));
+
+  const depNoKey = await api('/api/deployment', { method: 'POST', body: { mode: 'node', nodeLicence: 'LIC-1' } });
+  check('declaring a deployment role without a key is refused', depNoKey.status === 401, `got ${depNoKey.status}`);
+
+  const depBadMode = await api('/api/deployment', { method: 'POST', body: { mode: 'carrier-pigeon' }, key: KEY });
+  check('an unknown deployment mode is refused', depBadMode.status === 400, `got ${depBadMode.status}`);
+
+  const depNoLicence = await api('/api/deployment', { method: 'POST', body: { mode: 'node' }, key: KEY });
+  check('a node-side witness must name the node it witnesses', depNoLicence.status === 400, `got ${depNoLicence.status}`);
+  check('the refusal explains why a node licence is required',
+    /nodeLicence/i.test(depNoLicence.body?.error ?? ''), JSON.stringify(depNoLicence.body));
+
+  // The buyer-side receipt already recorded above must carry the buyer role.
+  const buyerOutcome = await api(`/api/outcomes/${outcomeId}`);
+  check('a receipt records the witness role', buyerOutcome.body?.witness?.mode === 'buyer',
+    JSON.stringify(buyerOutcome.body?.witness));
+  check('the witness role is inside the SIGNED payload',
+    buyerOutcome.body?.attestation?.payload?.witness?.mode === 'buyer');
+
+  const buyerVerify = await api(`/api/outcomes/${outcomeId}/verify`);
+  check('verification reports which kind of evidence it is',
+    /buyer-side/i.test(buyerVerify.body?.evidenceKind ?? ''), JSON.stringify(buyerVerify.body?.evidenceKind));
+  check('verification states the role is a self-declaration',
+    typeof buyerVerify.body?.caveat === 'string' && /own declaration/i.test(buyerVerify.body.caveat));
+
+  // Now flip the instance to node-side and confirm the role moves into the
+  // next receipt.
+  const depNode = await api('/api/deployment', {
+    method: 'POST',
+    body: { mode: 'node', nodeLicence: 'LIC-NODE-1', nodeUrl: 'http://127.0.0.1:9' },
+    key: KEY,
+  });
+  check('a node-side witness can be declared', depNode.body?.mode === 'node', `got ${depNode.body?.mode}`);
+  check('the declared node licence is stored', depNode.body?.nodeLicence === 'LIC-NODE-1');
+
+  const nodeOutcomeRes = await api('/api/outcomes', {
+    method: 'POST',
+    body: { agentId: agentId, nodeLicence: 'LIC-NODE-1', endpoint: '/x', method: 'POST', resultHash: 'h' },
+    key: KEY,
+  });
+  check('a node-side receipt records the node role',
+    nodeOutcomeRes.body?.witness?.mode === 'node', JSON.stringify(nodeOutcomeRes.body?.witness));
+  check('a node-side receipt names the node it is about',
+    nodeOutcomeRes.body?.witness?.nodeLicence === 'LIC-NODE-1');
+
+  // A node-side witness must not sign a receipt about somebody else's node.
+  const foreignOutcome = await api('/api/outcomes', {
+    method: 'POST',
+    body: { agentId: agentId, nodeLicence: 'SOMEONE-ELSES-NODE' },
+    key: KEY,
+  });
+  check('a node-side witness refuses to attest about a different node',
+    foreignOutcome.status === 409, `got ${foreignOutcome.status} ${JSON.stringify(foreignOutcome.body)}`);
+  check('the refusal names the deployment mismatch', foreignOutcome.body?.code === 'DEPLOYMENT_MISMATCH',
+    JSON.stringify(foreignOutcome.body));
+
+  // The AIM call path enforces the same rule. It needs a LIVE permit - the
+  // one from the permits section was revoked there on purpose, and the
+  // permit check runs BEFORE the deployment check, so a revoked permit
+  // would mask the behaviour under test.
+  const livePermitRes = await api('/api/permits', {
+    method: 'POST',
+    body: { agentId, aimSlot: 0, endpoint: '/x', scope: ['read', 'write'], expiryAt: expiry, spendCap: 10, currency: 'USDC' },
+    key: KEY,
+  });
+  check('a live permit exists for the deployment-mismatch test', livePermitRes.status === 201, `got ${livePermitRes.status}`);
+  const livePermitId = livePermitRes.body?.id;
+  const foreignCall = await api('/api/call/aim', {
+    method: 'POST',
+    body: {
+      permitId: livePermitId,
+      nodeUrl: 'http://127.0.0.1:9',
+      nodeLicence: 'SOMEONE-ELSES-NODE',
+      aimSlot: 0,
+      endpoint: '/x',
+      method: 'POST',
+      payload: {},
+    },
+    key: KEY,
+  });
+  check('a node-side witness refuses to call a different node',
+    foreignCall.status === 409, `got ${foreignCall.status} ${JSON.stringify(foreignCall.body)}`);
+  check('the refusal names the deployment mismatch',
+    foreignCall.body?.code === 'DEPLOYMENT_MISMATCH', JSON.stringify(foreignCall.body));
+
+  // Put it back to buyer-side for the remaining sections.
+  await api('/api/deployment', { method: 'POST', body: { mode: 'buyer' }, key: KEY });
+  const depBack = await api('/api/deployment');
+  check('the instance can be put back to buyer-side', depBack.body?.mode === 'buyer');
+
+  // -------------------------------------------------------------------------
+  // NODE-SIDE PLUG AND PLAY.
+  //
+  // The point of node mode is that the operator configures the node ONCE and
+  // then everything works without repeating the configuration. These tests
+  // prove exactly that: a node-side witness whose AIM call omits the node URL
+  // still reaches its declared node, and a witness aimed at a node that is not
+  // up yet is still correctly configured.
+  // -------------------------------------------------------------------------
+  const liveNode = await new Promise((resolve) => {
+    const received = [];
+    const srv = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => { body += c; });
+      req.on('end', () => {
+        received.push({ method: req.method, url: req.url, body });
+        if (req.url.endsWith('/info')) {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ licence: 'PLUG-LIC', name: 'Fake AIM Node' }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ result: 'fake-prediction', costData: { estimated_cost: 0.25 } }));
+      });
+    });
+    srv.listen(0, '127.0.0.1', () => {
+      const { port } = srv.address();
+      resolve({
+        url: `http://127.0.0.1:${port}`,
+        received,
+        close: () => new Promise((r) => srv.close(r)),
+      });
+    });
+  });
+
+  const declareLive = await api('/api/deployment', {
+    method: 'POST',
+    body: { mode: 'node', nodeLicence: 'PLUG-LIC', nodeUrl: liveNode.url },
+    key: KEY,
+  });
+  check('a node-side witness can be pointed at a live node', declareLive.status === 200, `got ${declareLive.status}`);
+  check('the live node is reported as reachable', declareLive.body?.node?.reachable === true,
+    JSON.stringify(declareLive.body?.node));
+  check('the probe reads the node\'s own /info', declareLive.body?.node?.info?.licence === 'PLUG-LIC',
+    JSON.stringify(declareLive.body?.node?.info));
+  check('a node-side witness with a live node is READY', declareLive.body?.ready === true,
+    `ready=${declareLive.body?.ready}`);
+
+  const readiness = declareLive.body?.readiness ?? [];
+  check('the readiness report has no missing pieces',
+    readiness.length === 3 && !readiness.some((r) => /^MISSING/.test(r)),
+    JSON.stringify(readiness));
+
+  // THE PLUG-AND-PLAY PROOF: no nodeUrl is supplied, and the call still
+  // reaches the declared node.
+  const plugPermit = await api('/api/permits', {
+    method: 'POST',
+    body: { agentId, aimSlot: 0, endpoint: '/predict', scope: ['read', 'write'], expiryAt: expiry, spendCap: 10, currency: 'USDC' },
+    key: KEY,
+  });
+  const plugPermitId = plugPermit.body?.id;
+  const beforePlug = liveNode.received.length;
+  const plugCall = await api('/api/call/aim', {
+    method: 'POST',
+    body: {
+      permitId: plugPermitId,
+      // NO nodeUrl AND NO nodeLicence - the declared ones must be used.
+      aimSlot: 0,
+      endpoint: '/predict',
+      method: 'POST',
+      payload: { input: 'plug and play' },
+    },
+    key: KEY,
+  });
+  check('a node-side call without a nodeUrl still succeeds', plugCall.status === 200,
+    `got ${plugCall.status} ${JSON.stringify(plugCall.body)}`);
+  check('the call reached the DECLARED node', liveNode.received.length > beforePlug,
+    `${liveNode.received.length - beforePlug} new request(s) to the fake node`);
+  check('the receipt is a node-side receipt',
+    plugCall.body?.outcome?.witness?.mode === 'node', JSON.stringify(plugCall.body?.outcome?.witness));
+  check('the receipt names the declared node licence',
+    plugCall.body?.outcome?.witness?.nodeLicence === 'PLUG-LIC',
+    JSON.stringify(plugCall.body?.outcome?.witness));
+
+  // A node that is not up is a CONFIGURATION that is still correct. It must
+  // not be reported as a failure, because the node may simply not have
+  // started yet - and nothing is rebuilt when it does.
+  const declareDead = await api('/api/deployment', {
+    method: 'POST',
+    body: { mode: 'node', nodeLicence: 'PLUG-LIC', nodeUrl: 'http://127.0.0.1:1' },
+    key: KEY,
+  });
+  check('declaring a node that is down is accepted, not refused', declareDead.status === 200,
+    `got ${declareDead.status} ${JSON.stringify(declareDead.body)}`);
+  check('a node that is down is reported as not reachable', declareDead.body?.node?.reachable === false);
+  check('a node-side witness with a dead node is NOT ready', declareDead.body?.ready === false,
+    `ready=${declareDead.body?.ready}`);
+  check('the report says the configuration is still correct',
+    (declareDead.body?.readiness ?? []).some((r) => /still correct/i.test(r)),
+    JSON.stringify(declareDead.body?.readiness));
+
+  await liveNode.close();
+
+  // Put it back to buyer-side for the remaining sections.
+  await api('/api/deployment', { method: 'POST', body: { mode: 'buyer' }, key: KEY });
+  const plugDepBack = await api('/api/deployment');
+  check('the instance can be put back to buyer-side', plugDepBack.body?.mode === 'buyer');
+  check('a buyer-side instance reports no node of its own',
+    plugDepBack.body?.node?.configured === false, JSON.stringify(plugDepBack.body?.node));
+
+  // -------------------------------------------------------------------------
+  // THE PROVER SEAM. Phase 1 is local redaction and is NOT zero-knowledge.
+  // -------------------------------------------------------------------------
+  const proverRes = await api('/api/prover');
+  check('the prover seam reports an active scheme', typeof proverRes.body?.active === 'string');
+  check('the Phase 1 prover is honestly NOT zero-knowledge', proverRes.body?.zk === false, `zk=${proverRes.body?.zk}`);
+  check('the prover reports its disclosable fields', Array.isArray(proverRes.body?.disclosableFields));
+  check('the prover states what it does not guarantee',
+    (proverRes.body?.provers ?? []).some((p) => Array.isArray(p.doesNotGuarantee) && p.doesNotGuarantee.length > 0));
+
+  const discloseFull = await api('/api/disclose', {
+    method: 'POST',
+    body: { outcomeId },
+    key: KEY,
+  });
+  check('a disclosure can be produced', discloseFull.status === 200, `got ${discloseFull.status} ${JSON.stringify(discloseFull.body)}`);
+  check('the disclosure is not zero-knowledge', discloseFull.body?.disclosure?.zk === false);
+  check('the disclosure names its scheme', discloseFull.body?.disclosure?.scheme === 'local_redaction');
+  check('the disclosure carries the issuer signature', typeof discloseFull.body?.signature === 'string');
+
+  const disclosePartial = await api('/api/disclose', {
+    method: 'POST',
+    body: { outcomeId, fields: ['outcomeId', 'priceCharged'] },
+    key: KEY,
+  });
+  const disclosed = disclosePartial.body?.disclosure?.disclosed ?? {};
+  const withheld = disclosePartial.body?.disclosure?.withheld ?? [];
+  check('a disclosure releases only the requested fields',
+    Object.keys(disclosed).length === 2 && 'priceCharged' in disclosed && 'resultHash' in disclosed === false,
+    JSON.stringify(Object.keys(disclosed)));
+  check('a disclosure names what it withheld', withheld.length > 0 && !withheld.includes('priceCharged'));
+
+  const discloseBadField = await api('/api/disclose', {
+    method: 'POST',
+    body: { outcomeId, fields: ['secretField'] },
+    key: KEY,
+  });
+  check('a disclosure refuses a field it does not publish', discloseBadField.status === 400, `got ${discloseBadField.status}`);
+
+  const discloseNoKey = await api('/api/disclose', { method: 'POST', body: { outcomeId } });
+  check('a disclosure without a key is refused', discloseNoKey.status === 401, `got ${discloseNoKey.status}`);
+
+  const discloseMissing = await api('/api/disclose', {
+    method: 'POST',
+    body: { outcomeId: 'out_does_not_exist' },
+    key: KEY,
+  });
+  check('a disclosure of an unknown outcome is refused', discloseMissing.status === 404, `got ${discloseMissing.status}`);
+
+  // -------------------------------------------------------------------------
+  console.log('\n[7] price reconciliation');
   // -------------------------------------------------------------------------
   const declareRes = await api('/api/prices/declare', {
     method: 'POST',
@@ -303,7 +567,7 @@ try {
   check('an undeclared price is unverified', unverifiedRes.body?.status === 'unverified');
 
   // -------------------------------------------------------------------------
-  console.log('\n[7] the audit chain');
+  console.log('\n[8] the audit chain');
   // -------------------------------------------------------------------------
   const chainRes = await api('/api/audit/verify');
   check('the chain verifies after all those writes', chainRes.body?.ok === true, JSON.stringify(chainRes.body));
@@ -333,7 +597,7 @@ try {
   check('the chain repairs when the row is restored', repairedRes.body?.ok === true);
 
   // -------------------------------------------------------------------------
-  console.log('\n[8] proof-of-work evidence pack');
+  console.log('\n[9] proof-of-work evidence pack');
   // -------------------------------------------------------------------------
   const powRes = await api('/api/proof-of-work?nodeLicence=lic_test_001');
   check('the evidence pack is produced', powRes.status === 200, `got ${powRes.status}`);
@@ -342,7 +606,7 @@ try {
   check('the pack disclaims the tilling score', /does not compute the HyperCycle tilling score/i.test(powRes.body?.declaration ?? ''));
 
   // -------------------------------------------------------------------------
-  console.log('\n[9] retention');
+  console.log('\n[10] retention');
   // -------------------------------------------------------------------------
   const hb1 = await api('/api/retention/heartbeat', { method: 'POST', body: { installId: 'inst_test_1' }, key: KEY });
   check('a heartbeat is recorded', hb1.status === 200, `got ${hb1.status}`);
@@ -354,7 +618,7 @@ try {
   check('licences potential is installs x 1024', retentionRes.body?.licencesPotential === (retentionRes.body?.retainedInstalls ?? 0) * 1024);
 
   // -------------------------------------------------------------------------
-  console.log('\n[10] the service never moves money');
+  console.log('\n[11] the service never moves money');
   // -------------------------------------------------------------------------
   const routeSource = fs.readFileSync(path.join(ROOT, 'backend', 'server.js'), 'utf8');
   const forbidden = [
@@ -377,7 +641,7 @@ try {
   check('health still states that no money moved', health2.body?.moneyMoved === false);
 
   // -------------------------------------------------------------------------
-  console.log('\n[11] origin guard');
+  console.log('\n[12] origin guard');
   // -------------------------------------------------------------------------
   const foreign = await api('/api/health', { headers: { Origin: 'https://evil.example' } });
   check('a foreign origin is refused', foreign.status === 403, `got ${foreign.status}`);
@@ -385,7 +649,7 @@ try {
   check('the add-on origin is allowed', own.status === 200, `got ${own.status}`);
 
   // -------------------------------------------------------------------------
-  console.log('\n[12] exports');
+  console.log('\n[13] exports');
   // -------------------------------------------------------------------------
   const csvRes = await fetch(`${BASE}/api/export/outcomes.csv`);
   const csvText = await csvRes.text();
@@ -399,7 +663,7 @@ try {
   check('the audit export states the chain status', auditText.includes('chain_ok='));
 
   // -------------------------------------------------------------------------
-  console.log('\n[13] the MCP server speaks MCP');
+  console.log('\n[14] the MCP server speaks MCP');
   // -------------------------------------------------------------------------
   const mcp = spawn(process.execPath, [path.join(ROOT, 'addon', 'mcp', 'server.js')], {
     env: { ...process.env, ATTESTOR_API_BASE: BASE, ATTESTOR_API_KEY: KEY },
@@ -449,6 +713,9 @@ try {
     check('the MCP server exposes attestor_verify_attestation', names.includes('attestor_verify_attestation'));
     check('the MCP server exposes attestor_proof_of_work', names.includes('attestor_proof_of_work'));
     check('the MCP server exposes attestor_retained_users', names.includes('attestor_retained_users'));
+    check('the MCP server exposes attestor_deployment', names.includes('attestor_deployment'));
+    check('the MCP server exposes attestor_disclose', names.includes('attestor_disclose'));
+    check('the MCP server exposes attestor_deployment_set', names.includes('attestor_deployment_set'));
     const moneyTools = names.filter((n) => /pay|settle|transfer|fund/i.test(n));
     check('no MCP tool pays, settles or transfers', moneyTools.length === 0, moneyTools.join(', '));
     const schemaLeak = tools.some((t) => {

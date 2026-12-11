@@ -192,9 +192,23 @@ export function register() {
       'hash-linked audit chain that makes the whole history tamper-evident; a proof-of-n^2-work EVIDENCE PACK for a ' +
       'node operator; and the licence-custody retention metric (retained humans x 1024 licences). ' +
       'READ TOOLS: attestor_status, attestor_agents, attestor_permit_check, attestor_verify_attestation, ' +
-      'attestor_receipts, attestor_price_check, attestor_proof_of_work, attestor_retained_users. ' +
+      'attestor_receipts, attestor_price_check, attestor_proof_of_work, attestor_retained_users, ' +
+      'attestor_deployment, attestor_disclose. ' +
       'WRITE TOOLS (require an API key): attestor_agent_register, attestor_permit_issue, attestor_permit_revoke, ' +
-      'attestor_attest_outcome, attestor_call_aim. ' +
+      'attestor_attest_outcome, attestor_call_aim, attestor_deployment_set. ' +
+      'DEPLOYMENT: attestor_deployment reports which side this instance is on - "buyer" (it observes a node, so ' +
+      'its receipts are the buyer\'s evidence) or "node" (it IS the operator\'s own witness, so its receipts are the ' +
+      'node\'s evidence). attestor_deployment_set DECLARES that role. The role is signed into every receipt, so a ' +
+      'verifier can tell which kind of evidence it holds; it is the witness\'s own declaration, not a third-party ' +
+      'fact. A node-side witness may only sign receipts about the node it declared. ' +
+      'NODE MODE IS PLUG AND PLAY: declare the node licence and URL once, and attestor_call_aim then needs no ' +
+      'nodeUrl at all - it defaults to the declared node. attestor_deployment_set and attestor_deployment report ' +
+      'whether that node is LIVE (it answered /info) or merely DOWN. A node that is down is a correct ' +
+      'configuration, not an error: the same installation produces evidence as soon as the node starts, with ' +
+      'nothing rebuilt, redeployed or re-declared. ' +
+      'DISCLOSURE: attestor_disclose releases selected fields of an attested outcome plus the issuer\'s signature ' +
+      'over the full record. The Phase 1 scheme is local redaction and is NOT zero-knowledge - it proves what was ' +
+      'disclosed, not what was withheld. A ZK prover plugs into the same seam later. ' +
       'THE CORRECT RHYTHM: a permit can only be issued to a REGISTERED agent, so register the agent ' +
       'first; then check the permit, then make the call THROUGH the permit with attestor_call_aim so ' +
       'enforcement is not optional - the outcome is recorded and signed by construction. ' +
