@@ -113,6 +113,7 @@ const EXPECTED_TOOLS = [
   'attestor_receipts', 'attestor_price_check', 'attestor_proof_of_work',
   'attestor_retained_users', 'attestor_permit_issue', 'attestor_permit_revoke',
   'attestor_attest_outcome', 'attestor_call_aim', 'attestor_agent_register',
+  'attestor_agent_set_status',
   'attestor_agents', 'attestor_deployment', 'attestor_disclose',
   'attestor_deployment_set',
 ];

@@ -36,7 +36,7 @@ import { fileURLToPath } from 'node:url';
 import {
   db, ROOT, loadIdentity, nowIso, newId, sha256, canonicalJson,
   audit, verifyChain, counts,
-  createAgent, getAgent, listAgents, deleteAgent,
+  createAgent, getAgent, listAgents, deleteAgent, setAgentStatus,
   getDeployment, setDeployment, DEPLOYMENT_MODES,
   createPermit, getPermit, listPermits, revokePermit, checkPermit, addSpend,
   createOutcome, getOutcome, listOutcomes, verifyAttestation,
@@ -319,6 +319,27 @@ app.delete('/api/agents/:id', requireKey, wrap(async (req, res) => {
     );
   }
   res.json({ removed: true, agent: result.agent });
+}));
+
+app.post('/api/agents/:id/status', requireKey, wrap(async (req, res) => {
+  // Retiring an agent is explicit and audited. An agent that holds
+  // evidence can never be DELETED, so suspension is how it is put down:
+  // every record stays, and the agent authorises nothing while suspended.
+  const status = req.body?.status;
+  if (status !== 'active' && status !== 'suspended') {
+    throw bad('status must be "active" or "suspended".', 'BAD_STATUS', 400);
+  }
+  const agent = setAgentStatus(req.params.id, status);
+  if (!agent) throw bad('No such agent.', 'NOT_FOUND', 404);
+  res.json({
+    agent,
+    status: agent.status,
+    effect:
+      status === 'suspended'
+        ? 'The agent is suspended. It authorises nothing: its permits no longer permit.'
+        : 'The agent is active again.',
+    note: 'Suspending an agent does not delete anything. Permits and outcomes are untouched.',
+  });
 }));
 
 app.get('/api/agents', wrap(async (req, res) => {
@@ -799,7 +820,19 @@ app.post('/api/disclose', requireKey, wrap(async (req, res) => {
 
 app.post('/api/permits', requireKey, wrap(async (req, res) => {
   const agentId = str(req.body?.agentId, 'agentId', { max: 80 });
-  if (!getAgent(agentId)) throw bad(`No agent "${agentId}".`, 'NOT_FOUND', 404);
+  const permitAgent = getAgent(agentId);
+  if (!permitAgent) throw bad(`No agent "${agentId}".`, 'NOT_FOUND', 404);
+  // A SUSPENDED AGENT IS NOT GIVEN NEW AUTHORITY.
+  //
+  // Suspension is how an agent that holds evidence is retired. If a new
+  // permit could still be issued to it, retirement would mean nothing.
+  if (permitAgent.status !== 'active') {
+    throw bad(
+      `Agent "${agentId}" is ${permitAgent.status}. It is not issued new permits.`,
+      'AGENT_NOT_ACTIVE',
+      409,
+    );
+  }
   const aimSlot = num(req.body?.aimSlot, 'aimSlot', { integer: true, min: 0 });
   const endpoint = str(req.body?.endpoint, 'endpoint', { max: 200 });
   // The scope is a list of capabilities: either verbs ('read', 'write') or

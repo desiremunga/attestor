@@ -566,6 +566,41 @@ export function getAgent(id) {
   };
 }
 
+/*
+ * RETIRING AN AGENT.
+ *
+ * Evidence is never deleted. A permit with evidence is revoked, not
+ * removed, and an outcome is never touched. But that leaves a hole in the
+ * lifecycle: an agent that holds evidence can never be deleted, so it sits
+ * in the agent list forever, still ACTIVE, still able to be issued new
+ * permits - even after its operator has finished with it.
+ *
+ * The schema already carried a `suspended` status and the permit check
+ * already honoured it (`agent.status !== 'active'` refuses a permit), but
+ * NOTHING could ever set it. The column was a promise the code did not
+ * keep.
+ *
+ * So suspension is the explicit, audited way to retire an agent that has
+ * evidence: it keeps every record, it stops the agent authorising
+ * anything, and it is reversible.
+ */
+export function setAgentStatus(id, status) {
+  if (!['active', 'suspended'].includes(status)) {
+    throw new Error(`status must be active or suspended, not "${status}".`);
+  }
+  const agent = getAgent(id);
+  if (!agent) return null;
+  if (agent.status === status) return agent;
+  db.prepare('UPDATE agents SET status = ? WHERE id = ?').run(status, id);
+  audit('agent.status', 'attestor', {
+    agentId: id,
+    name: agent.name,
+    from: agent.status,
+    to: status,
+  });
+  return getAgent(id);
+}
+
 export function listAgents() {
   return db
     .prepare('SELECT * FROM agents ORDER BY created_at DESC')

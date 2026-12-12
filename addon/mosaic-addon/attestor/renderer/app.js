@@ -426,6 +426,32 @@
     $('banner-offline-text').textContent = err && err.message ? err.message : 'The service did not answer.';
     $('banner-offline').hidden = false;
     $('banner-refused').hidden = true;
+    // The panel on screen is showing last-known data, so it has to say so
+    // in its OWN notice - not only in the banner at the top of the page.
+    //
+    // A panel whose own refresh has not failed yet would otherwise keep
+    // showing its last-known rows with no hint that they are stale, which
+    // is the same disagreement the header-versus-panel bug was: one part
+    // of the screen says the service is down, another says nothing.
+    markActivePanelStale(err);
+  }
+
+  /**
+   * Tell the panel the user is looking at that its data is stale.
+   *
+   * Only the ACTIVE panel is marked. The other panels are hidden, so a
+   * notice in them would be read out of context when the user opens them,
+   * and each of them will mark itself when its own fetch fails.
+   */
+  function markActivePanelStale(err) {
+    var panel = document.querySelector('section.panel.active');
+    if (!panel) return;
+    var name = panel.getAttribute('data-panel');
+    var noticeId = name ? name + '-notice' : null;
+    if (!noticeId || !$(noticeId)) return;
+    showTransportNotice(noticeId, 'Service not running - ' +
+      (err && err.message ? err.message : 'the service did not answer') +
+      '. The data below is the last known state.');
   }
 
   function markRefused(err, label) {
@@ -1044,16 +1070,56 @@
     ].join('');
 
     rows.innerHTML = state.agents.map(function (a) {
+      var suspended = a.status === 'suspended';
+      // The button carries the agent id as a data attribute, so the click
+      // handler never has to parse the row back out of the DOM - and the id
+      // is escaped, so an agent name can never become markup.
       return '<tr>' +
         '<td class="mono">' + esc(a.id) + '</td>' +
         '<td>' + esc(a.name || '') + '</td>' +
         '<td>' + esc(a.kind || '') + '</td>' +
         '<td>' + esc(a.status || '') + '</td>' +
         '<td class="mono">' + (a.publicKey ? esc(String(a.publicKey).slice(0, 16)) + '…' : '—') + '</td>' +
+        '<td><button class="ghost" data-agent-status="' + esc(a.id) + '" data-status="' +
+          (suspended ? 'active' : 'suspended') + '">' +
+          (suspended ? 'Restore' : 'Retire') + '</button></td>' +
         '</tr>';
     }).join('');
     var empty = $('agents-empty');
     if (empty) empty.hidden = state.agents.length > 0;
+  }
+
+  /**
+   * Retire or restore an agent.
+   *
+   * An agent that holds evidence can never be DELETED - the evidence is
+   * never deleted - so suspension is how it is put down. The action is
+   * explicit and it is audited.
+   */
+  function setAgentStatus(agentId, status) {
+    if (!agentId) return;
+    var statusEl = $('agent-register-status');
+    if (statusEl) {
+      statusEl.textContent = status === 'suspended' ? 'retiring…' : 'restoring…';
+      statusEl.className = 'action-status';
+    }
+    api('/api/agents/' + encodeURIComponent(agentId) + '/status', {
+      method: 'POST',
+      body: { status: status }
+    }).then(function (res) {
+      if (statusEl) {
+        statusEl.textContent = res && res.effect ? res.effect : 'updated';
+        statusEl.className = 'action-status good';
+      }
+      loadAgents();
+    }).catch(function (err) {
+      if (statusEl) {
+        statusEl.textContent = err && err.message ? err.message : 'Could not change the agent status.';
+        statusEl.className = 'action-status bad';
+      }
+      showNotice('agents-notice', 'warn',
+        'Could not change the agent status: ' + (err && err.message ? err.message : 'the service refused') + '.');
+    });
   }
 
   function registerAgent() {
@@ -1983,6 +2049,15 @@
       state.selectedPermit = tr.getAttribute('data-permit');
       $('permit-select').value = state.selectedPermit;
       renderPermits();
+    });
+
+    // The retire/restore button on each agent row. The agent id and the
+    // target status come from data attributes on the button, so nothing is
+    // parsed back out of the row.
+    $('agents-rows').addEventListener('click', function (event) {
+      var btn = event.target.closest ? event.target.closest('button[data-agent-status]') : null;
+      if (!btn) return;
+      setAgentStatus(btn.getAttribute('data-agent-status'), btn.getAttribute('data-status'));
     });
 
     $('price-target').addEventListener('change', function () {

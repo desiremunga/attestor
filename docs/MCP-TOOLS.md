@@ -31,6 +31,7 @@ before any permit.
 | --- | --- | --- |
 | `attestor_agent_register` | needs a key | Register an agent so it can hold permits. Returns the generated `agt_…` id. |
 | `attestor_agents` | read-only | List registered agents with kind, status and public key. |
+| `attestor_agent_set_status` | needs a key | Retire (`suspended`) or restore (`active`) an agent. An agent that holds evidence is never deleted — the evidence is never deleted — so suspension is how it is put down: its permits and outcomes are kept, but it authorises nothing and is issued no new permits. Reversible. |
 
 ## Read-only tools
 
@@ -52,6 +53,7 @@ These work without a credential.
 | Tool | Purpose |
 | --- | --- |
 | `attestor_agent_register` | Register an agent so it can hold permits. Returns the generated `agt_…` id. |
+| `attestor_agent_set_status` | Retire (`suspended`) or restore (`active`) an agent. Evidence is never deleted, so suspension is how an agent that holds evidence is put down. |
 | `attestor_permit_issue` | Issue a scoped permit: agent, AIM slot, endpoint, scope, expiry, spend cap, currency. |
 | `attestor_permit_revoke` | Revoke a permit. Immediate and irreversible. The record is retained with evidence, never deleted. |
 | `attestor_attest_outcome` | Record an attested outcome against a permit, producing the signed receipt. |
@@ -59,7 +61,7 @@ These work without a credential.
 | `attestor_deployment_set` | Declare which side this instance is on: `buyer` or `node`. In `node` mode the node licence is required. |
 | `attestor_disclose` | Selective disclosure of one attested outcome — the requested fields plus the issuer's signature over the full record. Phase 1 is local redaction, **not** zero-knowledge. It needs a key because the API authenticates every call that hands out a signature. |
 
-That is **7 key-requiring tools** and **9 read-only tools**: 16 in total.
+That is **8 key-requiring tools** and **9 read-only tools**: 17 in total.
 
 ## `attestor_call_aim` — the enforcement path
 

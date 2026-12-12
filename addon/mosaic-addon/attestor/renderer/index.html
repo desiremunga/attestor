@@ -379,12 +379,16 @@
           <div class="table-wrap">
             <table id="agents-table">
               <thead><tr>
-                <th>Agent</th><th>Name</th><th>Kind</th><th>Status</th><th>Public key</th>
+                <th>Agent</th><th>Name</th><th>Kind</th><th>Status</th><th>Public key</th><th>Retire</th>
               </tr></thead>
               <tbody id="agents-rows"></tbody>
             </table>
           </div>
           <div id="agents-empty" class="empty" hidden>No agents registered yet.</div>
+          <p class="denominator">
+            Retiring an agent suspends it: every permit and outcome it produced is kept,
+            but it authorises nothing and is issued no new permits. Nothing is deleted.
+          </p>
         </div>
       </div>
     </section>

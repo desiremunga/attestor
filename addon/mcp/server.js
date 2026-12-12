@@ -841,6 +841,32 @@ server.tool(
 );
 
 server.tool(
+  'attestor_agent_set_status',
+  'MUTATES STATE: retires or restores an agent. An agent that holds evidence can never be DELETED - the evidence is never deleted - so suspension is how it is put down: every permit and outcome it produced is kept, but it authorises nothing and is issued no new permits. Use status "suspended" to retire and "active" to restore. Requires an API key. Attestor never moves money.',
+  {
+    agentId: z.string().min(1).max(80).describe('The id of the agent to retire or restore, e.g. "agt_...".'),
+    status: z.enum(['active', 'suspended']).describe('"suspended" retires the agent; "active" restores it.'),
+  },
+  async ({ agentId, status }) =>
+    run(async () => {
+      const res = await api(`/api/agents/${encodeURIComponent(agentId)}/status`, {
+        method: 'POST',
+        body: { status },
+      });
+      const a = res.agent ?? {};
+      return [
+        `Agent ${a.id ?? agentId} is now ${(res.status ?? status).toUpperCase()}.`,
+        `  name  : ${a.name ?? 'n/a'}`,
+        `  kind  : ${a.kind ?? 'n/a'}`,
+        '',
+        res.effect ?? '',
+        res.note ?? 'Nothing was deleted.',
+        'Attestor never moves money.',
+      ].join('\n');
+    }),
+);
+
+server.tool(
   'attestor_agents',
   'Read-only: lists the registered agents that permits can be issued to, with their kind, status and public key. It changes nothing.',
   {},

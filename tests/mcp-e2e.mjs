@@ -161,6 +161,7 @@ async function main() {
   const expected = [
     'attestor_status',
     'attestor_agent_register',
+    'attestor_agent_set_status',
     'attestor_agents',
     'attestor_permit_issue',
     'attestor_permit_check',

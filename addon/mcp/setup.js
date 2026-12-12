@@ -274,14 +274,18 @@ export function register() {
       'prove what an agent did; price reconciliation against a node licence\'s declared price_per_outcome; a ' +
       'hash-linked audit chain that makes the whole history tamper-evident; a proof-of-n^2-work EVIDENCE PACK for a ' +
       'node operator; and the licence-custody retention metric (retained humans x 1024 licences). ' +
-      'SIXTEEN tools in total: nine that read and seven that require a key. ' +
+      'SEVENTEEN tools in total: nine that read and eight that require a key. ' +
       'READ TOOLS (no API key needed): attestor_status, attestor_agents, attestor_permit_check, ' +
       'attestor_verify_attestation, attestor_receipts, attestor_price_check, attestor_proof_of_work, ' +
       'attestor_retained_users, attestor_deployment. ' +
-      'WRITE TOOLS (require an API key): attestor_agent_register, attestor_permit_issue, attestor_permit_revoke, ' +
-      'attestor_attest_outcome, attestor_call_aim, attestor_deployment_set, attestor_disclose. ' +
-      'That is SEVEN tools that require a key: the disclosure tool needs one as well, because the API ' +
+      'WRITE TOOLS (require an API key): attestor_agent_register, attestor_agent_set_status, ' +
+      'attestor_permit_issue, attestor_permit_revoke, attestor_attest_outcome, attestor_call_aim, ' +
+      'attestor_deployment_set, attestor_disclose. ' +
+      'That is EIGHT tools that require a key: the disclosure tool needs one as well, because the API ' +
       'authenticates every call that hands out a signature. ' +
+      'RETIRING AN AGENT: attestor_agent_set_status suspends or restores an agent. An agent that holds ' +
+      'evidence can never be deleted - the evidence is never deleted - so suspension is how it is put down: ' +
+      'its permits and outcomes are kept, but it authorises nothing and is issued no new permits. ' +
       'DEPLOYMENT: attestor_deployment reports which side this instance is on - "buyer" (it observes a node, so ' +
       'its receipts are the buyer\'s evidence) or "node" (it IS the operator\'s own witness, so its receipts are the ' +
       'node\'s evidence). attestor_deployment_set DECLARES that role. The role is signed into every receipt, so a ' +

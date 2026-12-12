@@ -436,7 +436,7 @@ zero-knowledge, and that evidence is retained rather than deleted.
 ```
 backend/lib/db.js       storage, permits, outcomes, signing, prices, retention, audit chain
 backend/server.js       the loopback API
-addon/mcp/server.js     the MCP server (16 tools)
+addon/mcp/server.js     the MCP server (17 tools)
 addon/mcp/setup.js      MCP registration + key issuance
 addon/vault/seed-vault.mjs   the Vault box, written through the app
 addon/mosaic-addon/attestor/ the add-on: manifest + renderer

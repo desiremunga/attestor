@@ -320,6 +320,82 @@ try {
   const before = await api('GET', '/api/audit/verify');
   check('H20 the chain verifies before the probe', before.body?.ok === true,
     `ok ${before.body?.ok} reason ${before.body?.reason}`);
+
+  // ---- H21: an agent can be retired, and a retired agent is given no
+  //      new authority -------------------------------------------------------
+  //
+  // Evidence is never deleted, so an agent that holds evidence can never
+  // be deleted. Before this, there was also no way to SUSPEND it: the
+  // schema carried a `suspended` status and the permit check honoured it,
+  // but nothing could ever set it - so a finished agent stayed `active`
+  // forever and could still be issued new permits.
+  const retireAgent = (await api('POST', '/api/agents', { name: 'retire-me', kind: 'local' })).body.id;
+  check('H21 an agent can be registered for retirement', !!retireAgent, retireAgent || 'none');
+
+  const suspend = await api('POST', `/api/agents/${retireAgent}/status`, { status: 'suspended' });
+  check('H21 an agent can be suspended', suspend.status === 200, `got ${suspend.status}`);
+  check('H21 the suspended status is reported back', suspend.body?.status === 'suspended',
+    `status ${suspend.body?.status}`);
+
+  const listed = await api('GET', '/api/agents');
+  const listedAgent = (listed.body?.agents ?? []).find((a) => a.id === retireAgent);
+  check('H21 the agent list shows the suspended agent',
+    listedAgent?.status === 'suspended', `status ${listedAgent?.status}`);
+
+  const newPermit = await api('POST', '/api/permits', {
+    agentId: retireAgent,
+    aimSlot: 0,
+    endpoint: '/predict',
+    scope: ['read'],
+    expiryAt: expiry,
+  });
+  check('H21 a suspended agent is refused a new permit',
+    newPermit.status === 409, `got ${newPermit.status}`);
+  check('H21 the refusal carries a code', newPermit.body?.code === 'AGENT_NOT_ACTIVE',
+    `code ${newPermit.body?.code}`);
+
+  // The permit is refused, but the agent itself is NOT deleted: the
+  // suspension is a status, and nothing about it destroys evidence.
+  const retiredAgent = await api('GET', `/api/agents/${retireAgent}`);
+  check('H21 a suspended agent is not deleted', retiredAgent.status === 200, `got ${retiredAgent.status}`);
+  check('H21 the suspended agent keeps its record',
+    retiredAgent.body?.name === 'retire-me', `name ${retiredAgent.body?.name}`);
+
+  const restore = await api('POST', `/api/agents/${retireAgent}/status`, { status: 'active' });
+  check('H21 a suspended agent can be restored', restore.body?.status === 'active',
+    `status ${restore.body?.status}`);
+  const permitAfterRestore = await api('POST', '/api/permits', {
+    agentId: retireAgent,
+    aimSlot: 0,
+    endpoint: '/predict',
+    scope: ['read'],
+    expiryAt: expiry,
+  });
+  check('H21 a restored agent can be issued a permit again',
+    permitAfterRestore.status === 201, `got ${permitAfterRestore.status}`);
+
+  // ---- H22: the status route validates its input -------------------------
+  const badStatus = await api('POST', `/api/agents/${retireAgent}/status`, { status: 'deleted' });
+  check('H22 an unknown status is a client error', badStatus.status === 400, `got ${badStatus.status}`);
+  const missingAgent = await api('POST', '/api/agents/agt_does_not_exist/status', { status: 'suspended' });
+  check('H22 an unknown agent is a 404', missingAgent.status === 404, `got ${missingAgent.status}`);
+
+  // ---- H23: the suspension is audited ------------------------------------
+  const audit = await api('GET', '/api/audit');
+  const entries = (audit.body?.entries ?? audit.body?.audit ?? []);
+  // The list is newest-first, and the agent was restored afterwards, so the
+  // suspension is looked up by its direction rather than by "the first one".
+  const statusEntry = entries.find((e) => e.action === 'agent.status'
+    && e.detail?.agentId === retireAgent && e.detail?.to === 'suspended');
+  check('H23 the suspension is written to the audit chain', !!statusEntry,
+    statusEntry ? `${statusEntry.action} ${statusEntry.detail.agentId} ${statusEntry.detail.from}->${statusEntry.detail.to}` : 'no agent.status entry');
+  check('H23 the audit entry records the direction of the change',
+    statusEntry?.detail?.from === 'active' && statusEntry?.detail?.to === 'suspended',
+    `from ${statusEntry?.detail?.from} to ${statusEntry?.detail?.to}`);
+  check('H23 the restoration is written to the audit chain too',
+    entries.some((e) => e.action === 'agent.status'
+      && e.detail?.agentId === retireAgent && e.detail?.to === 'active'),
+    'active transition present');
 } finally {
   svc.kill();
   node.close();
