@@ -106,6 +106,75 @@ def parse_srt(path: Path):
         yield srt_time(m.group(1)), srt_time(m.group(2)), text
 
 
+def ass_time(t: float) -> str:
+    """ASS timestamp: H:MM:SS.cc"""
+    cs = int(round(t * 100))
+    h, rem = divmod(cs, 360000)
+    m, rem = divmod(rem, 6000)
+    s, cs = divmod(rem, 100)
+    return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
+
+
+def wrap_text(text: str, width: int) -> str:
+    """Hard-wrap a caption at `width` characters, with explicit \\N breaks.
+
+    WrapStyle 2 tells libass not to wrap on its own, so the line breaks
+    here are the only ones - which is what makes the subtitle height
+    predictable.
+    """
+    words = text.split()
+    lines, cur = [], ""
+    for w in words:
+        if cur and len(cur) + 1 + len(w) > width:
+            lines.append(cur)
+            cur = w
+        else:
+            cur = f"{cur} {w}" if cur else w
+    if cur:
+        lines.append(cur)
+    return r"\N".join(lines)
+
+
+ASS_TEMPLATE = """[Script Info]
+ScriptType: v4.00+
+PlayResX: {w}
+PlayResY: {h}
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Cap,Consolas,{fs},&H00FFFFFF,&H00FFFFFF,&HC0000000,&HC0000000,0,0,0,0,100,100,0,0,3,1,0,2,{ml},{mr},{mv},1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+
+
+def write_ass(path: Path, cues, width: int, height: int):
+    """Write a self-contained ASS file.
+
+    This exists because the `subtitles` filter converts SRT to ASS with the
+    ASS default PlayRes of 384x288. libass then scales the whole script by
+    the frame size ratio - 5x at 1080p - which makes the captions enormous,
+    wraps them into many lines, and pushes the text off the top of the
+    frame. Writing the ASS ourselves sets PlayRes to the real frame size,
+    so the scale is 1 and the caption block is exactly as tall as it looks.
+    """
+    fs = 32
+    ml = mr = 50
+    mv = 20
+    # Consolas advances 0.55 em, so a character is 0.55 * fs pixels wide.
+    chars_per_line = int((width - ml - mr) / (0.55 * fs))
+    header = ASS_TEMPLATE.format(w=width, h=height, fs=fs, ml=ml, mr=mr, mv=mv)
+    lines = [header]
+    for start, end, text in cues:
+        body = wrap_text(text, chars_per_line).replace(",", ",")
+        lines.append(f"Dialogue: 0,{ass_time(start)},{ass_time(end)},Cap,,0,0,0,,{body}\n")
+    path.write_text("".join(lines), encoding="utf-8")
+    return len(cues), chars_per_line, mv
+
+
 def main():
     scene_dir = VIDEO / "media" / "videos" / "script" / QUALITY
     scene_files = [scene_dir / f"S{i:02d}.mp4" for i in range(1, len(SCENES) + 1)]
@@ -158,6 +227,20 @@ def main():
     )
     print(f"subtitles: {len(cues)} cues -> {srt_out.name}")
 
+    # 3b. The same cues as a self-contained ASS file. The `subtitles` filter
+    #     would convert the SRT itself, using the ASS default PlayRes of
+    #     384x288 - libass then scales the script by 5x at 1080p and the
+    #     captions overflow the top of the frame. We write the ASS with the
+    #     real frame size so the scale stays at 1.
+    vw = int(probe(["-select_streams", "v:0", "-show_entries", "stream=width",
+                    "-of", "csv=p=0"], silent))
+    vh = int(probe(["-select_streams", "v:0", "-show_entries", "stream=height",
+                    "-of", "csv=p=0"], silent))
+    ass_out = BUILD / "subtitles.ass"
+    n_cues, cpl, mv = write_ass(ass_out, cues, vw, vh)
+    print(f"ass: {n_cues} dialogues, PlayRes {vw}x{vh}, "
+          f"{cpl} chars/line -> {ass_out.name}")
+
     # 4. Mix the narration onto the video timeline. Each scene's track is
     #    delayed to its own start, so drift cannot accumulate.
     cmd = ["ffmpeg", "-y", "-i", str(silent)]
@@ -173,30 +256,19 @@ def main():
                    f"amix=inputs={len(labels)}:normalize=0:duration=longest[mixed]")
     # Burn the subtitles in, so the file carries them everywhere - a client
     # dropping it into a slide deck or a chat should see the words.
-    # Relative paths plus escaped commas keep the filter argument parsable;
-    # ffmpeg runs with the build directory as its working directory.
-    h = int(probe(["-select_streams", "v:0", "-show_entries", "stream=height",
-                   "-of", "csv=p=0"], silent))
-    font_size = max(20, round(h * 0.035))
-    margin_v = max(12, round(h * 0.024))
-    style = (
-        "FontName=Consolas\\,FontSize={fs}\\,PrimaryColour=&H00FFFFFF"
-        "\\,OutlineColour=&HC0000000\\,BorderStyle=3\\,Outline=1\\,Shadow=0"
-        "\\,MarginV={mv}\\,Alignment=2"
-    ).format(fs=font_size, mv=margin_v)
-    filters.append(
-        "[0:v]subtitles=filename=subtitles.srt:fontsdir=fonts"
-        ":force_style=" + style + "[vs]"
-    )
-    # Open from black and close to black. Two seconds of tail, so the last
-    # subtitle is not the last thing on screen.
+    # Relative paths keep the filter argument parsable; ffmpeg runs with the
+    # build directory as its working directory.
     tail = 2.0
     filters.append(
-        f"[vs]fade=t=in:st=0:d=0.7:color=black,"
-        f"fade=t=out:st={total - tail:.2f}:d={tail}:color=black[v]"
+        f"[0:v]tpad=stop_mode=clone:stop_duration={tail:.2f},"
+        f"ass=filename=subtitles.ass:fontsdir=fonts[vs]"
     )
-    print(f"subtitle style: font {font_size}px, margin {margin_v}px "
-          f"(frame height {h})")
+    filters.append(
+        f"[vs]fade=t=in:st=0:d=0.7:color=black,"
+        f"fade=t=out:st={total:.2f}:d={tail:.2f}:color=black[v]"
+    )
+    print(f"subtitle style: ass PlayRes {vw}x{vh}, "
+          f"{cpl} chars/line, bottom margin {mv}px")
 
     out = VIDEO / "final.mp4"
     cmd += [

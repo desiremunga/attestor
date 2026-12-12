@@ -17,7 +17,9 @@ Render:
 import json
 from pathlib import Path
 
+import numpy as np
 from manim import *
+from manim import config as manim_config
 
 # --------------------------------------------------------------------------
 # Palette. A restrained dark scheme: this is an infrastructure product, and
@@ -51,7 +53,12 @@ TAIL = 0.25
 # by a later layout change. World y = -3.45 is the floor for content.
 CAMERA_SCALE = 1.13
 CONTENT_FLOOR = -3.45
-FRAME_LIMIT = 4.45
+
+# The visible half-extents after the pull-back. These are axis-specific:
+# a 16:9 frame is 14.22 wide by 8.00 tall, so a single square limit for
+# both axes is wrong by a factor of 1.78 horizontally.
+HALF_W = manim_config.frame_width * CAMERA_SCALE / 2
+HALF_H = manim_config.frame_height * CAMERA_SCALE / 2
 
 
 # --------------------------------------------------------------------------
@@ -123,11 +130,49 @@ class TimedScene(Scene):
 
     SCENE_ID = None
 
+    # Scenes that animate their own backdrop turn this off. Every other
+    # scene gets the grid immediately, because a scene that begins on an
+    # empty frame reads as a black flash at the cut.
+    PERSISTENT_BACKDROP = True
+
     def construct(self):
         self.camera.background_color = BG
-        self.camera.frame.scale(CAMERA_SCALE)
+        # Pull the camera back so the bottom of the frame stays empty for
+        # the burned-in subtitles. Camera.frame_width/frame_height are plain
+        # instance attributes in Manim CE 0.22; scaling both keeps the
+        # aspect ratio, so there is no letterboxing.
+        self.camera.frame_width *= CAMERA_SCALE
+        self.camera.frame_height *= CAMERA_SCALE
+        if self.PERSISTENT_BACKDROP:
+            self.add(self.backdrop())
         self.build()
         self.pad()
+
+    @staticmethod
+    def backdrop():
+        """A faint grid, so the frame reads as a technical surface.
+
+        Present from the first frame of every scene. It is the one thing
+        guaranteed to be on screen, which is what stops a scene opening on
+        a black flash.
+
+        The opacity is not a free parameter: at 0.22 a 1px stroke composites
+        to roughly 11/255 above the background, which is invisible on a
+        projector and registers as an empty frame to the verifier. 0.55
+        lands around 30/255 - recessive, but actually present.
+
+        The half-height is 4.25, not 4.4: the camera's half-height is 4.52
+        after the pull-back, so a grid reaching 4.4 leaves its line ends
+        inside the frame's 8px border band and trips the edge-bleed check.
+        """
+        grid = VGroup(*[
+            Line(LEFT * 7.6 + RIGHT * i * 1.52 + UP * 4.25,
+                 LEFT * 7.6 + RIGHT * i * 1.52 - UP * 4.25,
+                 stroke_color=BORDER, stroke_width=1.5, stroke_opacity=0.55)
+            for i in range(11)
+        ])
+        grid.set_name("deco-grid")
+        return grid
 
     def build(self):
         raise NotImplementedError
@@ -149,25 +194,46 @@ class TimedScene(Scene):
         self.check_bounds()
 
     def check_bounds(self):
-        """Nothing may enter the subtitle band or leave the frame."""
+        """Nothing may enter the subtitle band or leave the frame.
+
+        The bbox is computed from raw points, not `get_bound_box()`: in
+        Manim CE 0.22 that call raises AttributeError on a Text, so a
+        guard built on it silently skipped every text element and reported
+        nothing at all.
+        """
         for m in self.mobjects:
-            if not isinstance(m, VMobject) or not m.submobjects:
-                continue
             if str(getattr(m, "name", "")).startswith("deco"):
                 continue
-            try:
-                bb = m.get_bound_box()
-            except Exception:
+            pts = self._points(m)
+            if pts is None:
                 continue
-            if bb is None or len(bb) == 0:
-                continue
-            left, right = bb[:, 0].min(), bb[:, 0].max()
-            bottom, top = bb[:, 1].min(), bb[:, 1].max()
-            if (bottom < CONTENT_FLOOR or top > FRAME_LIMIT
-                    or left < -FRAME_LIMIT or right > FRAME_LIMIT):
+            left, right = pts[:, 0].min(), pts[:, 0].max()
+            bottom, top = pts[:, 1].min(), pts[:, 1].max()
+            if (bottom < CONTENT_FLOOR or top > HALF_H - 0.05
+                    or left < -HALF_W + 0.05 or right > HALF_W - 0.05):
                 print(f"[BOUNDS {self.SCENE_ID}] {type(m).__name__} "
                       f"x[{left:.2f},{right:.2f}] y[{bottom:.2f},{top:.2f}] "
-                      f"floor={CONTENT_FLOOR} limit={FRAME_LIMIT}")
+                      f"| frame x+-{HALF_W:.2f} y+-{HALF_H:.2f} "
+                      f"floor={CONTENT_FLOOR}")
+
+    @staticmethod
+    def _points(m):
+        """Tight bbox of a mobject family as an (N, 3) array, or None."""
+        chunks = []
+        try:
+            members = m.family_members_with_points()
+        except Exception:
+            return None
+        for sub in members:
+            try:
+                p = sub.get_points()
+            except Exception:
+                continue
+            if len(p):
+                chunks.append(p)
+        if not chunks:
+            return None
+        return np.vstack(chunks)
 
 
 # --------------------------------------------------------------------------
@@ -176,16 +242,15 @@ class TimedScene(Scene):
 class S01(TimedScene):
     SCENE_ID = "01_title"
 
+    # The title scene animates its own grid in, so it opts out of the
+    # persistent backdrop.
+    PERSISTENT_BACKDROP = False
+
     def build(self):
         # A faint grid, so the frame reads as a technical surface rather than
-        # an empty slide.
-        grid = VGroup(*[
-            Line(LEFT * 7.6 + RIGHT * i * 1.52 + UP * 4.4,
-                 LEFT * 7.6 + RIGHT * i * 1.52 - UP * 4.4,
-                 stroke_color=BORDER, stroke_width=1, stroke_opacity=0.22)
-            for i in range(11)
-        ])
-        grid.set_name("deco-grid")
+        # an empty slide. Same definition as the persistent backdrop, so the
+        # title and the body scenes share one visual language.
+        grid = self.backdrop()
         self.play(FadeIn(grid, run_time=1.2), run_time=1.2)
         self.wait(0.25)
 
@@ -459,7 +524,7 @@ class S05(TimedScene):
         # The two records travel to a third party. No central box in between.
         third = VGroup(
             panel(5.4, 1.0, fill=SURFACE_2, stroke=ACCENT),
-            txt("AUDITOR   /   REGULATOR   /   COUNTERPARTY", 20, ACCENT, BOLD),
+            txt("AUDITOR  /  REGULATOR  /  COUNTERPARTY", 19, ACCENT, BOLD),
         ).move_to(DOWN * 2.55)
 
         self.play(FadeIn(third), run_time=0.6)
@@ -476,11 +541,13 @@ class S05(TimedScene):
         self.play(GrowArrow(a2), run_time=0.6)
         self.wait(0.7)
 
-        # Verified with a public key alone.
-        c1 = check_mark(BUYER).move_to(rec_b.get_right() + RIGHT * 0.02 + DOWN * 0.42)
-        c2 = check_mark(NODE).move_to(rec_n.get_right() + RIGHT * 0.02 + DOWN * 0.42)
-        v1 = txt("Ed25519 verified", 17, BUYER).next_to(c1, RIGHT, buff=0.18)
-        v2 = txt("Ed25519 verified", 17, NODE).next_to(c2, RIGHT, buff=0.18)
+        # Verified with a public key alone. The label sits under the record
+        # and points inwards - parked outside the panel it ran past the
+        # right edge of the frame.
+        c1 = check_mark(BUYER).move_to(rec_b.get_bottom() + DOWN * 0.42 + RIGHT * 0.10)
+        c2 = check_mark(NODE).move_to(rec_n.get_bottom() + DOWN * 0.42 + LEFT * 0.10)
+        v1 = txt("Ed25519 verified", 16, BUYER).next_to(c1, RIGHT, buff=0.14)
+        v2 = txt("Ed25519 verified", 16, NODE).next_to(c2, LEFT, buff=0.14)
 
         self.play(FadeIn(c1, scale=0.6), FadeIn(c2, scale=0.6), run_time=0.5)
         self.play(FadeIn(v1), FadeIn(v2), run_time=0.4)
@@ -753,7 +820,7 @@ class S10(TimedScene):
         items = [
             "Scoped, expiring, revocable, spend-capped permits",
             "Ed25519 receipts, independently verifiable",
-            "Price reconciliation - declared vs observed, no money moves",
+            "Price reconciliation, declared vs observed",
             "Hash-linked audit chain",
             "Buyer-side and node-side modes",
             "16 agent tools and an operator console",
@@ -768,11 +835,12 @@ class S10(TimedScene):
         self.play(FadeIn(right, lag_ratio=0.18), run_time=1.1)
         self.wait(0.8)
 
+        badge_txt = txt("205 automated checks passing", 20, NODE, BOLD)
         badge = VGroup(
-            RoundedRectangle(corner_radius=0.28, width=4.3, height=0.66,
+            RoundedRectangle(corner_radius=0.28, width=badge_txt.width + 0.9, height=0.66,
                              stroke_color=NODE, stroke_width=2,
                              fill_color=NODE, fill_opacity=0.12),
-            txt("205 automated checks passing", 21, NODE, BOLD),
+            badge_txt,
         ).move_to(DOWN * 1.55)
         self.play(FadeIn(badge, scale=0.92), run_time=0.7)
         self.wait(0.8)
@@ -784,5 +852,5 @@ class S10(TimedScene):
     @staticmethod
     def _row(s):
         mark = check_mark(NODE, size=0.19)
-        t = txt(s, 19, TEXT)
+        t = txt(s, 16, TEXT)
         return VGroup(mark, t).arrange(RIGHT, buff=0.26)

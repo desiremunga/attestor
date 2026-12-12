@@ -89,29 +89,42 @@ def main():
     pngs = sorted(frames_dir.glob("*.png"))
     check(len(pngs) >= 20, "sampled enough frames for inspection", f"{len(pngs)} frames")
 
+    # The head and tail fades render frames that are nearly pure black.
+    # Black differs from the design background by more than the ink
+    # threshold, so without this rule the fade reads as ink covering the
+    # entire frame.
+    NEAR_BLACK = 30
+
+    fps_num, fps_den = (int(x) for x in v.get("r_frame_rate", "30/1").split("/"))
+    fps = fps_num / fps_den if fps_den else 30.0
+    frame_step = 120  # the sampler below takes every 120th frame
+
     edge_bad, blank_bad, ink = [], [], []
-    for p in pngs:
+    for i, p in enumerate(pngs):
         im = Image.open(p).convert("RGB")
         a_ = np.asarray(im).astype(int)
         bg = np.array(BG_RGB)
         diff = np.abs(a_ - bg).sum(axis=2)
-        ink.append((diff > 24).mean())
+        mask = (diff > 24) & (a_.sum(axis=2) >= NEAR_BLACK)
+        ink.append(mask.mean())
 
         # outer 8-pixel border must carry no ink. The frames are sampled at
         # native resolution: scaling them down would pull the burned-in
         # subtitle box within a pixel or two of the border and produce a
         # false positive.
         border = np.concatenate([
-            diff[:8].ravel(), diff[-8:].ravel(),
-            diff[:, :8].ravel(), diff[:, -8:].ravel(),
+            mask[:8].ravel(), mask[-8:].ravel(),
+            mask[:, :8].ravel(), mask[:, -8:].ravel(),
         ])
-        if (border > 24).mean() > 0.001:
-            edge_bad.append((p.name, round(float((border > 24).mean()), 5)))
+        if border.mean() > 0.001:
+            edge_bad.append((p.name, round(float(border.mean()), 5)))
 
         # a frame that is nothing but background means the scene drew
-        # nothing. The first sampled frame is allowed to be blank: the video
-        # opens with a fade up from black.
-        if (diff > 24).mean() < 0.002 and p != pngs[0]:
+        # nothing. The opening and closing fades are allowed to be empty:
+        # the video fades up from black and settles on black at the end.
+        t = i * frame_step / fps
+        in_fade = t < 1.5 or t > dur - 3.0
+        if mask.mean() < 0.002 and not in_fade:
             blank_bad.append(p.name)
 
     check(not edge_bad, "no ink touching the frame edge",
@@ -154,18 +167,38 @@ def main():
 
     # --- audio ---------------------------------------------------------
     if a:
+        # volumedetect reports at INFO level, so the log level must not be
+        # raised to "error" - doing so silently produced an empty capture
+        # and the audio checks never ran.
         vol = subprocess.run(
-            ["ffmpeg", "-v", "error", "-i", str(path), "-af", "volumedetect",
-             "-f", "null", "-"],
+            ["ffmpeg", "-hide_banner", "-nostats", "-i", str(path),
+             "-af", "volumedetect", "-f", "null", "-"],
             capture_output=True, text=True,
         ).stderr
         mean = re.search(r"mean_volume:\s*(-?[\d.]+) dB", vol)
         mx = re.search(r"max_volume:\s*(-?[\d.]+) dB", vol)
+        check(mean is not None and mx is not None, "audio levels measured",
+              "" if mean else "volumedetect produced no output")
         if mean and mx:
             mdb, xdb = float(mean.group(1)), float(mx.group(1))
             check(mdb > -40, "audio is not silent", f"mean {mdb:.1f} dB")
             check(xdb < 0.1, "audio is not clipping", f"max {xdb:.1f} dB")
             notes.append(f"audio mean {mdb:.1f} dB, max {xdb:.1f} dB")
+
+    # --- the burned-in captions come from the ASS, not the SRT -----------
+    ass = VIDEO / "_build" / "subtitles.ass"
+    if ass.exists():
+        dialogues = [ln for ln in ass.read_text(encoding="utf-8").splitlines()
+                     if ln.startswith("Dialogue:")]
+        check(len(dialogues) > 30, "ass dialogues parsed", f"{len(dialogues)} cues")
+        prx = re.search(r"PlayResX:\s*(\d+)\s+.*?PlayResY:\s*(\d+)",
+                        ass.read_text(encoding="utf-8"), re.S)
+        if prx:
+            ax, ay = int(prx.group(1)), int(prx.group(2))
+            check((ax, ay) == (v["width"], v["height"]),
+                  "ass playres matches the frame", f"{ax}x{ay}")
+    else:
+        check(False, "ass file present", str(ass))
 
     print()
     for n in notes:
