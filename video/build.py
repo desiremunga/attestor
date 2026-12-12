@@ -270,7 +270,18 @@ def main():
     print(f"subtitle style: ass PlayRes {vw}x{vh}, "
           f"{cpl} chars/line, bottom margin {mv}px")
 
+    # A draft build must never silently replace a production deliverable.
+    # The quality is stamped next to the output; if the target exists and was
+    # built at a different quality, the build goes to its own file instead.
     out = VIDEO / "final.mp4"
+    qstamp = VIDEO / "final.mp4.quality"
+    if out.exists():
+        prev = qstamp.read_text(encoding="utf-8").strip() if qstamp.exists() else "unknown"
+        if prev != QUALITY:
+            out = VIDEO / f"final-{QUALITY}.mp4"
+            print(f"WARNING: final.mp4 was built at '{prev}'. Writing "
+                  f"{out.name} instead - the production deliverable is left alone.")
+
     cmd += [
         "-filter_complex", ";".join(filters),
         "-map", "[v]", "-map", "[mixed]",
@@ -279,8 +290,9 @@ def main():
         str(out),
     ]
     run(cmd, cwd=BUILD)
+    (VIDEO / f"{out.name}.quality").write_text(QUALITY + "\n", encoding="utf-8")
 
-    print(f"\nfinal.mp4: {out.stat().st_size / 1e6:.1f} MB, {duration(out):.2f}s")
+    print(f"\n{out.name}: {out.stat().st_size / 1e6:.1f} MB, {duration(out):.2f}s")
     print(f"           {out}")
 
 

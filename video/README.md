@@ -40,6 +40,24 @@ python -m venv .venv && .venv/Scripts/pip install manim edge-tts pillow numpy
 
 `build.py` writes `final.mp4` to the `video/` directory.
 
+### A draft build will not overwrite the production deliverable
+
+`build.py` records the quality it built in `final.mp4.quality`. If `final.mp4`
+already exists and was built at a *different* quality, the build is redirected
+to `final-<quality>.mp4` and says so:
+
+```
+WARNING: final.mp4 was built at '1080p30'. Writing final-480p15.mp4
+instead - the production deliverable is left alone.
+```
+
+This matters because the two builds write into the same `_build/` staging
+directory, and a stray draft build that lands after the production one would
+otherwise replace a finished client deliverable with a low-resolution
+preview — silently, because nothing about the file name says which is which.
+If you *do* want to replace the deliverable, delete `final.mp4` and its
+`.quality` stamp first.
+
 ## Things that will bite you
 
 - **`always_redraw` plus `FadeOut` is a trap.** Manim re-adds the redrawn
@@ -48,6 +66,11 @@ python -m venv .venv && .venv/Scripts/pip install manim edge-tts pillow numpy
 - **Scene contents are not all `VMobject`.** Manim keeps empty `Mobject`
   placeholders in `self.mobjects`; grouping the list straight into a
   `VGroup` raises a `TypeError`.
+- **Don't name a local variable after a module-level function.** `build.py` has
+  a `stamp(t)` helper that formats SRT timestamps. Assigning `stamp = ...`
+  inside `main()` makes `stamp` local to `main()` for the *whole* function, so
+  the earlier `stamp(a)` call raises `UnboundLocalError` — and only when that
+  code path runs. Pyright caught it; `python -c "import build"` would not.
 - **ffmpeg filter arguments need escaping.** A Windows path and the commas
   inside `force_style` both break the filter parser. Use a relative path
   with ffmpeg's working directory set to the build folder, and escape the

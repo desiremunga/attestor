@@ -17,3 +17,5 @@ audio/*.mp3
 audio/*.srt
 audio/durations.json
 final.mp4
+final-*.mp4
+final*.mp4.quality
