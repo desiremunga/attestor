@@ -30,7 +30,11 @@ import { fileURLToPath } from 'node:url';
 
 export const HERE = dirname(fileURLToPath(import.meta.url));
 export const ROOT = join(HERE, '..');
-export const TASK_NAME = 'Attestor API';
+// The task name is machine-wide, so there is ONE of them per machine BY
+// DESIGN. A second copy beside the first needs its OWN task name as well
+// as its own port - hence the override, which is how a side-by-side
+// installation is done.
+export const TASK_NAME = process.env.ATTESTOR_TASK_NAME || 'Attestor API';
 export const PORT = Number(process.env.ATTESTOR_PORT || 8850);
 
 /**

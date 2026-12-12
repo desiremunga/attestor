@@ -55,7 +55,8 @@ if (!process.argv.includes('--takeover')) {
     console.error(`[attestor-service]   this installation is:      ${ROOT}`);
     console.error('[attestor-service] One Attestor service runs per machine (the task name and the port are machine-wide).');
     console.error('[attestor-service] If you meant to replace that installation, run this again with --takeover.');
-    console.error('[attestor-service] To run a second copy beside it, give it another port: ATTESTOR_PORT=8860 node scripts/install-service.js');
+    console.error('[attestor-service] To run a second copy beside it, give it another port AND another task name:');
+    console.error('[attestor-service]   ATTESTOR_PORT=8860 ATTESTOR_TASK_NAME="Attestor API (side)" node scripts/install-service.js');
     process.exit(1);
   }
 }

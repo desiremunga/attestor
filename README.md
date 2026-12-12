@@ -233,8 +233,12 @@ take over an install that is not its own, and says who owns it:
 ```
 
 If the takeover is what you meant, say so explicitly with `--takeover`. To
-run a second copy beside the first, give it another port:
-`ATTESTOR_PORT=8860 node scripts/install-service.js`.
+run a second copy beside the first, give it another port **and** another
+task name — both are machine-wide resources:
+
+```bash
+ATTESTOR_PORT=8860 ATTESTOR_TASK_NAME="Attestor API (side)" node scripts/install-service.js
+```
 
 `npm run doctor` is the single command that tells you whether the install
 actually works. It checks the service, the audit chain and its external
