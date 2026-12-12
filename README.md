@@ -206,6 +206,48 @@ never writes files behind a running app's back.
 
 ---
 
+## Updating the add-on
+
+The add-on is registered with a **`dev` source**, so Mosaic serves the
+renderer *live from this repo*:
+
+```
+C:\Users\User\attestor\addon\mosaic-addon\attestor
+```
+
+There is no copy step and nothing to reinstall. Edit `renderer/index.html`,
+`renderer/app.js` or `renderer/style.css`, then reload the running tab:
+
+```bash
+npm run mosaic:cdp        # start (or restart) Mosaic with the debugging port
+npm run reload-addon      # reload the add-on tab and verify it came up clean
+```
+
+`reload-addon` prints the service state, the key state, the tabs, the audit
+chain state and any error text the panel is showing, so a broken build is
+caught here rather than by the operator.
+
+### The bundle stamp
+
+The add-on header carries a **bundle stamp** — the mtime of the newest
+renderer asset, as reported by the add-on protocol handler. It exists because
+the alternative failure is invisible: a reload that silently serves a cached
+copy looks exactly like an edit that "didn't work".
+
+```bash
+npm run reload-addon -- --expect-change
+```
+
+That reloads and **fails if the stamp did not move**. Use it after an edit:
+it proves the edit actually reached the running add-on. The same value is on
+`window.ATTESTOR_BUILD_STAMP` for the test suites to assert against.
+
+`npm run mosaic:cdp` is needed because Mosaic must be running with
+`--remote-debugging-port=9333` for the reload to be scriptable. Without it,
+reload by hand: **Addons → Reload**.
+
+---
+
 ## Credentials
 
 Keys live in the database as **SHA-256 hashes only**. The plaintext is shown

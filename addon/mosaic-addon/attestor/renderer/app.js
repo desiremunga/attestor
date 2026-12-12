@@ -1403,10 +1403,57 @@
     }
   }
 
+  // --- build stamp ----------------------------------------------------------
+  //
+  // Mosaic serves this add-on from the repo (the add-on is registered with a
+  // `dev` source), so an edit to this directory is live on the next reload.
+  // The danger is believing an edit landed when the webview kept the old
+  // document. The protocol handler sends Last-Modified that matches the file
+  // mtime on disk, so the newest asset mtime IS a build stamp: if it does not
+  // move after an edit plus reload, the reload served a stale copy.
+  //
+  // The stamp is exposed on window.ATTESTOR_BUILD_STAMP so the reload script
+  // and the test suites can assert on it rather than eyeballing the UI.
+
+  var BUILD_ASSETS = ['index.html', 'app.js', 'style.css'];
+
+  function renderBuildStamp() {
+    var el = $('build-stamp');
+    if (!el) return Promise.resolve(null);
+    var stamps = [];
+    return Promise.all(BUILD_ASSETS.map(function (asset) {
+      return fetch(asset, { method: 'HEAD', cache: 'no-store' })
+        .then(function (r) { return r.headers.get('last-modified'); })
+        .catch(function () { return null; });
+    })).then(function (values) {
+      var newest = null;
+      values.forEach(function (v) {
+        if (!v) return;
+        var t = Date.parse(v);
+        if (!isNaN(t) && (newest === null || t > newest.t)) newest = { t: t, raw: v };
+      });
+      if (!newest) {
+        el.textContent = 'bundle unknown';
+        el.classList.add('stale');
+        window.ATTESTOR_BUILD_STAMP = null;
+        return null;
+      }
+      window.ATTESTOR_BUILD_STAMP = newest.raw;
+      var d = new Date(newest.t);
+      var pad = function (n) { return (n < 10 ? '0' : '') + n; };
+      el.textContent = 'bundle ' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+      el.setAttribute('title', 'Renderer bundle built ' + d.toISOString() +
+        ' (newest of ' + BUILD_ASSETS.join(', ') + '). If this does not change after an ' +
+        'edit and reload, the reload served a stale copy.');
+      return newest.raw;
+    });
+  }
+
   // --- wiring ---------------------------------------------------------------
 
   function init() {
     renderColourKey();
+    renderBuildStamp();
     renderServiceState();
     renderCounts();
     restoreKey();

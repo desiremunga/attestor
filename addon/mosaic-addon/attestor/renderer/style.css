@@ -102,6 +102,20 @@ body {
 .service.ok .dot { background: var(--ok); }
 .service.bad .dot { background: var(--bad); }
 
+/* The bundle stamp answers "is the add-on running the code I just edited?".
+   It shows the mtime of the newest renderer asset as reported by the
+   add-on protocol handler, so a reload that silently served a cached copy is
+   visible instead of being mistaken for a failed edit. */
+.build-stamp {
+  display: inline-flex; align-items: center;
+  font-size: 11px; color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  padding: 4px 9px; border-radius: 999px; border: 1px solid var(--border);
+  background: var(--surface-2);
+  white-space: nowrap;
+}
+.build-stamp.stale { color: #ffb0b0; border-color: var(--bad-line); background: var(--bad-bg); }
+
 /* --- the colour key strip -------------------------------------------------- */
 
 .strip {

@@ -13,6 +13,8 @@
     "test:all": "node tests/run.mjs && node tests/mcp-e2e.mjs && node tests/routes.mjs",
     "install-addon": "node addon/scripts/install-addon.js",
     "register-mcp": "node addon/mcp/setup.js",
+    "reload-addon": "node scripts/reload-addon.mjs",
+    "mosaic:cdp": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/mosaic-cdp.ps1",
     "install-service": "node scripts/install-service.js",
     "vault:seed": "node addon/vault/seed-vault.mjs",
     "vault:verify": "node addon/vault/seed-vault.mjs --verify"
