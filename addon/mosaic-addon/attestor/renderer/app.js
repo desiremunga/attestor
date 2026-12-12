@@ -335,7 +335,7 @@
       if (err.transport) {
         markOffline(err);
         if (noticeId) {
-          showNotice(noticeId, 'bad', 'Service not running - ' +
+          showTransportNotice(noticeId, 'Service not running - ' +
             (err.message || 'the service did not answer') +
             '. The data below is the last known state.');
         }
@@ -366,6 +366,7 @@
     el.className = 'notice ' + kind;
     el.textContent = text;
     el.hidden = false;
+    el.removeAttribute('data-transport');
   }
 
   function clearNotice(id) {
@@ -373,6 +374,38 @@
     if (!el) return;
     el.textContent = '';
     el.hidden = true;
+    el.removeAttribute('data-transport');
+  }
+
+  /*
+   * A notice caused by the service being UNREACHABLE is marked as such.
+   *
+   * It has to be marked, because it cannot simply be cleared on the next
+   * success of the panel that owns it: an unfocused webview has its timers
+   * throttled to about once a minute, so the panel's own refresh does not
+   * run for a while - and in the meantime the header says "service online"
+   * while the panel still says "Service not running". Two parts of the
+   * same screen disagreeing is worse than either message alone.
+   */
+  function showTransportNotice(id, text) {
+    var el = $(id);
+    if (!el) return;
+    showNotice(id, 'bad', text);
+    el.setAttribute('data-transport', '1');
+  }
+
+  /**
+   * Clear every notice that was raised because the service was unreachable.
+   * Called when the service answers again, so a panel cannot keep claiming
+   * the service is down after it is up.
+   */
+  function clearTransportNotices() {
+    var nodes = document.querySelectorAll('[data-transport="1"]');
+    for (var i = 0; i < nodes.length; i++) {
+      nodes[i].textContent = '';
+      nodes[i].hidden = true;
+      nodes[i].removeAttribute('data-transport');
+    }
   }
 
   // --- service state --------------------------------------------------------
@@ -413,6 +446,8 @@
     state.service.label = 'service online';
     renderServiceState();
     clearBanners();
+    // The service answered, so no panel may keep claiming it is down.
+    clearTransportNotices();
   }
 
   /** Clear both banners. Called on the next success. */
@@ -1988,8 +2023,21 @@
 
     // The page must recover. A retry every 8 seconds re-checks the service
     // and clears the banner on the next success.
+    //
+    // THE HEALTH POLL RUNS UNCONDITIONALLY.
+    //
+    // It used to run only while the service was already known to be
+    // offline. That is backwards: a service that goes DOWN while the tab
+    // is open was never noticed, so the header kept saying "service
+    // online" while every request failed. The poll has to be what
+    // DISCOVERS the outage, not something that runs only once it has
+    // already been found.
+    //
+    // /api/health is cheap - it verifies the chain and reads counters - and
+    // an unfocused webview throttles the timer anyway, so this cannot
+    // become a request flood.
     setInterval(function () {
-      if (state.service.offline) refreshHealth();
+      refreshHealth();
     }, 8000);
 
     // THE ROLE CAN CHANGE WHILE THE PANEL IS OPEN.

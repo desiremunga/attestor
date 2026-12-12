@@ -1,39 +1,37 @@
 ' Attestor API launcher - TEMPLATE.
 '
-' TEMPLATE. The installer copies this to attestor-service.vbs and
-' substitutes the placeholders. The generated file is NOT tracked - a tracked
-' launcher would be overwritten by every install and would revert to a
-' template form in git, leaving the scheduled task pointing at @@ROOT@@.
+' The installer copies this file to scripts\attestor-service.vbs and substitutes
+' the three placeholders below with the real install directory, the real node
+' executable and the real port. The generated file is NOT tracked in git - a
+' tracked launcher would be overwritten by every install and would revert to a
+' template form on the next checkout, leaving the scheduled task pointing at a
+' path that does not exist on this machine.
 '
-' This file is TRACKED, so it arrives on every machine carrying the
-' placeholders below. The installer replaces them with the real install
-' directory, the real node executable and the real port, so a launcher
-' written on one machine never points at another machine's disk.
+' THE PLACEHOLDERS APPEAR ONLY ON THE FUNCTIONAL LINES BELOW. Do not write a
+' placeholder in the prose of this comment: the substitution is a blind text
+' replacement, so a placeholder in a comment would also be rewritten.
 '
 ' WHY A LAUNCHER AT ALL
 '
-' It runs backend\server.js with NO console window of its own, so the
-' service cannot be killed by a CTRL_CLOSE_EVENT when some other console
-' closes (STATUS_CONTROL_C_EXIT, 0xC000013A). That is the difference
-' between a task that "worked while you watched it" and one that is
-' actually alive after you close the window.
+' It runs backend\server.js with NO console window of its own, so the service
+' cannot be killed by a CTRL_CLOSE_EVENT when some other console closes
+' (STATUS_CONTROL_C_EXIT, 0xC000013A). That is the difference between a task
+' that "worked while you watched it" and one that is actually alive after you
+' close the window.
 '
-' NOTE: `sh.Environment("X") = "v"` is NOT valid VBScript - it raises
-' "Invalid procedure call or argument" and the script dies before it ever
-' launches the service. The environment is a COLLECTION, so it must be
-' fetched first and then assigned through the item:
-'     Set env = sh.Environment("PROCESS")
-'     env("ATTESTOR_PORT") = "8850"
+' NOTE: assigning directly to sh.Environment("X") is NOT valid VBScript - it
+' raises "Invalid procedure call or argument" and the script dies before it
+' ever launches the service. The environment is a COLLECTION, so it must be
+' fetched first and then assigned through the item. See the two lines below
+' that set the port.
 '
 ' The service writes its own log to data\attestor-service.log (see
 ' backend\lib\log.js), because a hidden window with no console would
-' otherwise discard every startup failure - including EADDRINUSE, which
-' is what an orphaned process on the port looks like.
+' otherwise discard every startup failure - including EADDRINUSE, which is
+' what an orphaned process on the port looks like.
 Set sh = CreateObject("WScript.Shell")
 sh.CurrentDirectory = "@@ROOT@@"
-
 Dim env
 Set env = sh.Environment("PROCESS")
 env("ATTESTOR_PORT") = "@@PORT@@"
-
 sh.Run """@@NODE_EXE@@"" ""@@ROOT@@\backend\server.js""", 0, False
