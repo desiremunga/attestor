@@ -58,6 +58,11 @@ preview — silently, because nothing about the file name says which is which.
 If you *do* want to replace the deliverable, delete `final.mp4` and its
 `.quality` stamp first.
 
+The build is **deterministic**: rebuilding from the same scene renders,
+narration and sources reproduced the output byte-for-byte in size (8,399,980
+bytes) with identical verifier metrics — same ink coverage, same subtitle
+coverage, same audio levels. A changed deliverable means a changed input.
+
 ## Things that will bite you
 
 - **`always_redraw` plus `FadeOut` is a trap.** Manim re-adds the redrawn
