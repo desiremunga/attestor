@@ -113,8 +113,14 @@ changes.
 - Agent-payment protocols have made per-call AI commerce *normal*, which means
   the volume of unattested micro-transactions is about to become very large.
 - Accountability obligations for AI systems are **in force now, not next year**
-  (see the drivers section below) — and the burden falls on the **deployer**,
-  who is exactly the party that does not hold the logs.
+  — DORA has applied since January 2025, and the GDPR Article 22, ECOA,
+  HIPAA Security Rule and US federal-procurement duties are all live (see
+  §8.1) — and the burden falls on the **deployer**, who is exactly the party
+  that does not hold the logs.
+- The AI Act's own logging duties (**Art 12, 19, 26**) were **deferred by
+  the AI Omnibus to 2 December 2027** (Annex III) and 2 August 2028 (Annex I).
+  That deferral is the window: buyers have a dated obligation ahead of them
+  and a standardised record-keeping specification still being written.
 - The two-sided evidence model is only possible once both a buyer and a provider
   can run the same small local tool — which is now true.
 
@@ -237,7 +243,92 @@ one third-party AI service, and one node operator on the supply side.
 
 ## 8. Sources for the market and regulatory claims
 
-<!-- RESEARCH_PLACEHOLDER -->
+The demand case for agent auditability is not a forecast. It is a set of
+obligations that are **already in force** in several sectors, plus a dated
+pipeline of obligations that land in 2027–2028. The table below is what the
+research found; each row links to the primary text. **Confirm the dates and
+the exact wording against the linked primary source before putting them in a
+client commitment** — the short summary here is a sales aid, not legal
+advice.
+
+### 8.1 In force today — the binding floor
+
+| Instrument | What it actually requires | Status | Source |
+| --- | --- | --- | --- |
+| **DORA** — Reg (EU) 2022/2554, Arts 5, 6, 8, 11, 17–19, 26, 28–30, 37 | ICT risk-management framework, a register of information, **traceability and auditability of ICT systems through logging**, major-incident reporting, post-incident root-cause review, and contractual access-to-evidence / audit rights over ICT third parties. Full-text search finds **zero** occurrences of "artificial intelligence" — AI inherits the whole model as an ICT system | Binding since **17 Jan 2025** | [EUR-Lex 32022R2554](https://eur-lex.europa.eu/legal-content/EN/TXT/HTML/?uri=CELEX:32022R2554) |
+| **DORA RTS** — Delegated Regs (EU) 2024/1772 and 2024/1773 | Incident classification criteria, materiality thresholds and report content; testing methodology for the ICT risk framework including third-party arrangements. No express AI provision, but they govern the *evidence* | Binding delegated acts, operational within DORA from 17 Jan 2025 | [EUR-Lex 32024R1772](https://eur-lex.europa.eu/legal-content/EN/TXT/HTML/?uri=CELEX:32024R1772) |
+| **GDPR Art 22 + CJEU C-203/22** (Dun & Bradstreet Austria, 27 Feb 2025) | For solely automated decisions with legal or similarly significant effect, the data subject must be told the **named criteria and procedures actually used**, and the extent of automated processing — hidden behind "commercial practice" is not enough | Binding; CJEU judgment is binding interpretation | [EUR-Lex 62022CJ0203](https://eur-lex.europa.eu/legal-content/EN/TXT/HTML/?uri=CELEX:62022CJ0203) |
+| **ECOA Reg A — 12 CFR §1002.9** (+ CFPB Circular 2022-03) | Specific reasons for an adverse action, accurate and specific. Circular 2022-03 states this applies **regardless of whether the decision used complex algorithms or AI**, and that algorithms may not be used as a pretext | Binding (US federal) | [CFPB Circular 2022-03](https://www.consumerfinance.gov/compliance/circulars/circular-2022-03-adverse-action-notification-ai/) |
+| **HIPAA Security Rule — 45 CFR §164.312(b)**, §164.312(a)(2)(iv) | Mechanisms to record and examine activity in systems holding ePHI, and to review those activity records. Not AI-specific, but it covers AI components handling ePHI | Binding (US) | [eCFR 45 CFR 164.312](https://www.ecfr.gov/current/title-45/subtitle-A/subchapter-C/part-164/section-164.312) |
+| **OMB M-25-21** (Apr 2025) | Federal agencies must keep an inventory of AI use cases, run impact assessments, document risk-management practices and monitor — with records an authorised official can produce for oversight | Binding on federal agencies | [whitehouse.gov PDF](https://www.whitehouse.gov/wp-content/uploads/2025/02/M-25-21-Accelerating-Federal-Use-of-AI-through-Innovation-Governance-and-Public-Trust.pdf) |
+| **OMB M-25-22** (Apr 2025) | Federal AI acquisition must be performance-based: contract terms on ownership/IP, **data and model documentation**, transparency and availability for ongoing performance monitoring, pre-award verification of vendor claims, and post-award monitoring | Binding on federal procurement | [whitehouse.gov PDF](https://www.whitehouse.gov/wp-content/uploads/2025/02/M-25-22-Driving-Efficient-Acquisition-of-Artificial-Intelligence-in-Government.pdf) |
+| **OMB M-26-14** (22 May 2026) | Agencies must maintain appropriate event logging of significant system activity for detection, response and forensic analysis, superseding M-21-31, explicitly in light of adversary use of AI | Binding on federal agencies | [whitehouse.gov PDF](https://www.whitehouse.gov/wp-content/uploads/2026/05/M-26-14-Ensuring-Effective-and-Efficient-Agency-Logging-and-Network-Visibility-to-Defend-Against-Evolving-Cyber-Threats.pdf) |
+
+**Why DORA is the sharpest hook:** it is the only driver above that already
+imposes live, technology-neutral logging, incident-classification,
+root-cause and contractual access-to-evidence duties — and it deliberately
+carries **no AI carve-out**. A financial-services buyer cannot argue that
+"our agent is different". Everything DORA asks for in an ICT risk framework,
+an AI agent transaction is an ICT event.
+
+### 8.2 The dated pipeline — what lands in 2027–2029
+
+| Instrument | What it requires | Applies from | Source |
+| --- | --- | --- | --- |
+| **EU AI Act Art 12** (record-keeping) | High-risk systems must automatically record events over their lifetime — development and design, data used, operation, and incident prevention/detection/correction/mitigation — enabling traceability of performance | **2 Dec 2027** (Annex III) / **2 Aug 2028** (Annex I) | [EUR-Lex consolidated 02024R1689](https://eur-lex.europa.eu/legal-content/EN/TXT/HTML/?uri=CELEX:02024R1689-20260727) |
+| **EU AI Act Arts 19 & 26** (provider log retention / deployer duties) | Providers keep system logs **at least six months**; deployers keep logs under their control for a period appropriate to the purpose, plus technical documentation, human oversight, monitoring, serious-incident reporting and retained input data | Same deferral as Art 12 | [EUR-Lex consolidated](https://eur-lex.europa.eu/legal-content/EN/TXT/HTML/?uri=CELEX:02024R1689-20260727) |
+| **AI Omnibus — Reg (EU) 2026/1744** | Amends the AI Act: defers Chapter III Sections 1–3 (so Art 12/19/26) to the dates above, and adds event-separation rules for biometric systems. New prohibitions under Art 5(1)(ba)/(bb) apply from 2 Dec 2026 | In force **27 Jul 2026**; Commission proposal 19 Nov 2025 | [Commission news](https://digital-strategy.ec.europa.eu/en/news/ai-omnibus-enters-force) |
+| **AI Act Arts 49–50, Chapters VII & XII** | Transparency duties, EU database registration, governance, penalties — already live but **not** the Art 12/26 logging duties | Governance & penalties 2 Aug 2025; general 2 Aug 2026 | [EUR-Lex consolidated](https://eur-lex.europa.eu/legal-content/EN/TXT/HTML/?uri=CELEX:02024R1689-20260727) |
+| **EHDS — Reg (EU) 2025/327** | Health-data users and providers must keep automatically generated records that allow processing to be reconstructed; one-year retention for secondary-use access-body records | In force 26 Mar 2025; logging phases **26 Mar 2027** and **26 Mar 2029** | [EUR-Lex 32025R0327](https://eur-lex.europa.eu/legal-content/EN/TXT/HTML/?uri=CELEX:32025R0327) |
+| **EU AI Act harmonised standards** | Commission standardisation request C(2025) 3871 covers **record keeping** among 10 areas; CEN/CENELEC JTC 21 is drafting the standards; Implementing Decision (EU) 2026/2274 already references prEN 18286 (AI quality management). Once cited in the Official Journal, conformity gives a presumption of compliance | 2025–2026, refs live | [Commission standardisation](https://digital-strategy.ec.europa.eu/en/policies/ai-act-standardisation) |
+| **NAIC AI Systems Evaluation Tool** | Operationalises the Model Bulletin's AI Systems Evaluation Tool; 12 states piloting as of Mar 2026, adoption anticipated after the pilot | Model Bulletin adopted 4 Dec 2023 | [NAIC AI topic](https://content.naic.org/insurance-topics/artificial-intelligence) |
+| **IAASB ED ISA 500 (Revised)** | Proposed audit-evidence standard on the sufficiency and appropriate quality of audit evidence — the assurance-side analogue of a verifiable receipt | Exposure draft; comments due Dec 2026 | [IAASB ED PDF](https://ifacweb.blob.core.windows.net/publicfiles/2026-08/IAASB-Audit-Evidence-Risk-Response-ISA-500-Exposure-Draft.pdf) |
+
+### 8.3 The voluntary layer — adopted through contracts and certification
+
+| Instrument | Status | Source |
+| --- | --- | --- |
+| **NIST AI RMF 1.0** (NIST AI 100-1, Jan 2023), **NIST AI 600-1** GenAI Profile (Jul 2024), NIST AI Agent Standards Initiative | Voluntary framework (GOVERN / MAP / MEASURE / MANAGE) that generates exactly the documentation layer above. NAIC Model Bulletin §1.5 **expressly permits insurers to rely on NIST AI RMF v1.0** | [NIST AI RMF](https://www.nist.gov/itl/ai-risk-management-framework) |
+| **ISO/IEC 42001:2023** (AI management system), **42005:2025** (AI system impact assessment), **42006:2025** (bodies auditing/certifying AIMS) | Voluntary unless contractually required; 42006 creates a market for certified management systems | [ISO 42001](https://www.iso.org/standard/81230.html) · [42006](https://www.iso.org/standard/42006) · [42005](https://www.iso.org/standard/42005) |
+| **NAIC Model Bulletin** on insurers' use of AI | Supervisory model, binding only where a state adopts it | [NAIC bulletin PDF](https://content.naic.org/sites/default/files/inline-files/2023-12-4%20Model%20Bulletin_Adopted_0.pdf) |
+
+### 8.4 How this maps onto the pitch — carefully
+
+The pitch is **not** "Attestor makes you compliant". It is: *"Attestor produces
+the specific evidence these obligations ask you to be able to demonstrate."*
+
+| Obligation the client faces | What it asks the client to be able to show | What Attestor produces | What Attestor does **not** do |
+| --- | --- | --- | --- |
+| DORA auditability, traceability, root-cause | A reconstructable record of what the system did, with a defensible retention and an incident trail | Hash-linked audit chain; signed receipts naming the witness role; explicit permit scope/expiry/spend state | Classify incidents, set materiality thresholds, file regulatory reports |
+| AI Act Art 12/19/26 (from 2027–28) | Event-level logs retained ≥6 months, deployer-held, sufficient to trace performance and reconstruct a specific agent action | Event-level chain entries + signed outcome receipts + declared-vs-observed price, held by the deployer | Satisfy the standard on its own — the harmonised CEN/CENELEC record-keeping standard is still being written |
+| GDPR Art 22 / CJEU C-203/22 | The named criteria actually used, the extent of automation, and an appeal trail | The signed record of what was authorised (scope, expiry, cap) and what was executed/observed | Explain or justify a credit decision — it supplies the evidence, not the reasoning |
+| OMB M-25-21 / M-25-22 / M-26-14 | Inventories, impact-assessment records, data and model documentation, performance-based acceptance evidence, post-award monitoring, event logging | Permit scope as a machine-enforceable authorisation record; signed acceptance evidence per outcome; a buyer-held, independently verifiable chain | Write the client's AI inventory, impact assessment or acquisition paperwork |
+| HIPAA Security Rule audit controls | Reviewable activity records with attributable actions | Activity chain with an explicit access-log review surface; no PHI in the Vault | Store PHI or clinical plaintext — the Vault holds policy, pointers and digests only |
+
+### 8.5 What this research does **not** establish
+
+Stated so that nobody repeats these claims in a pitch:
+
+- **No quantified procurement frequency for NIST AI RMF or ISO/IEC 42001.**
+  No reproducible corpus was built, so "X% of RFQs require ISO 42001" is not
+  a claim this brief makes. What *is* verifiable is the mechanism: NAIC
+  §1.5 permits reliance on NIST AI RMF, ISO/IEC 42006 creates a certification
+  market, and OMB M-25-21/M-25-22 do **not** themselves mandate NIST or ISO
+  (checked against the extracted PDF text) — so their demand effect runs
+  through contracts, certification and supervisory expectation, not statute.
+- **No EBA guidance was included.** The EBA's AI-related model/tools report
+  and any EBA AI guidelines could not be verified from a primary EBA URL, so
+  they are **excluded rather than estimated**. Do not assert them.
+- **Two canonical pages blocked automated retrieval** (ISO, NAIC returned
+  HTTP 403) and were read via ISO's rendered/archived pages and text
+  mirrors. Their substance was corroborated against secondary sources, but
+  the primary page was not machine-read.
+- **ISA 500 (Revised) is an exposure draft**, not a standard in force.
+- The **AI Omnibus deferral is the single most consequential date** for this
+  brief: the Art 12/26 logging duties moved from 2 Aug 2026 to 2 Dec 2027 /
+  2 Aug 2028. A pitch built on "the AI Act logging deadline is next year"
+  would be wrong. Say *2027*, and say the deferral is why the window is open.
+
 
 ---
 
