@@ -17,7 +17,11 @@
     "mosaic:cdp": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/mosaic-cdp.ps1",
     "install-service": "node scripts/install-service.js",
     "vault:seed": "node addon/vault/seed-vault.mjs",
-    "vault:verify": "node addon/vault/seed-vault.mjs --verify"
+    "vault:verify": "node addon/vault/seed-vault.mjs --verify",
+    "service:status": "node scripts/service-control.js status",
+    "service:stop": "node scripts/service-control.js stop",
+    "service:start": "node scripts/service-control.js start",
+    "service:restart": "node scripts/service-control.js restart"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

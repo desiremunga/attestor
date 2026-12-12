@@ -30,7 +30,7 @@ import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT = path.resolve(HERE, '..', '..');
-const DATA_DIR = process.env.ATTESTOR_DATA_DIR || path.join(ROOT, 'data');
+export const DATA_DIR = process.env.ATTESTOR_DATA_DIR || path.join(ROOT, 'data');
 const DB_FILE = process.env.ATTESTOR_DB || path.join(DATA_DIR, 'attestor.db');
 const IDENTITY_FILE = path.join(DATA_DIR, 'identity.json');
 
@@ -301,6 +301,16 @@ export function audit(action, actor, detail = {}) {
   db.prepare(
     'INSERT INTO audit (ts, action, actor, detail, prev_hash, hash) VALUES (?, ?, ?, ?, ?, ?)',
   ).run(ts, action, actor, detailJson, prevHash, hash);
+  // Fold the write into the main database file immediately.
+  //
+  // Every mutation in Attestor passes through this function, so this is the
+  // one place that can guarantee data/attestor.db is ALWAYS a complete,
+  // self-contained copy of the evidence. It matters because this service
+  // runs on Windows, where a stop is an abrupt process termination rather
+  // than a signal the process can handle - so there is no reliable
+  // shutdown hook to do this later. The cost is a few milliseconds per
+  // mutation, which is nothing for a service whose writes are rare.
+  checkpoint('PASSIVE');
   return { ts, action, actor, detail, prevHash, hash };
 }
 
@@ -987,6 +997,54 @@ export function verifyApiKey(secret) {
     .get(sha256(secret));
   if (!row) return null;
   return { id: row.id, label: row.label, prefix: row.prefix, createdAt: row.created_at };
+}
+
+/**
+ * Find a key row by hash REGARDLESS of whether it was revoked.
+ *
+ * This exists so the bootstrap path can tell "this secret has never been in
+ * the store" apart from "this secret is in the store but was revoked".
+ * verifyApiKey cannot make that distinction, because it filters revoked
+ * rows out - which is correct for authorisation but wrong for deciding
+ * whether to seed the store.
+ */
+export function findApiKeyByHash(secret) {
+  if (!secret || typeof secret !== 'string') return null;
+  const row = db.prepare('SELECT id FROM api_keys WHERE key_hash = ?').get(sha256(secret));
+  return row ? { id: row.id } : null;
+}
+
+/**
+ * Fold the write-ahead log back into the main database file.
+ *
+ * Attestor runs SQLite in WAL mode, so recent writes live in
+ * data/attestor.db-wal until a checkpoint happens. Without one, copying
+ * data/attestor.db on its own captures a database with NO TABLES AT ALL and
+ * the entire audit chain appears to have vanished. For an evidence product
+ * that is the worst possible failure mode.
+ *
+ * PASSIVE is the default because it never blocks a reader or a writer, so
+ * it is safe to call on the write path. TRUNCATE additionally resets the
+ * WAL file and is used when the service stops.
+ *
+ * A failure is reported rather than swallowed: a checkpoint that did not
+ * happen means the main file lags, and the operator should know.
+ */
+const CHECKPOINT_MODES = new Set(['PASSIVE', 'FULL', 'RESTART', 'TRUNCATE']);
+export function checkpoint(mode = 'PASSIVE') {
+  const m = CHECKPOINT_MODES.has(mode) ? mode : 'PASSIVE';
+  try {
+    const result = db.prepare(`PRAGMA wal_checkpoint(${m})`).get();
+    if (result && result.busy) {
+      console.warn('[attestor] checkpoint was busy - the main database file may lag the write-ahead log.');
+    }
+    return result ?? { busy: 0, log: 0, checkpointed: 0 };
+  } catch (err) {
+    console.warn(
+      `[attestor] checkpoint failed (${err?.message ?? err}) - the main database file may lag the write-ahead log.`,
+    );
+    return null;
+  }
 }
 
 export function revokeApiKey(id) {

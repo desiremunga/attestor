@@ -22,6 +22,11 @@
  *   3. Every mutation writes an audit entry into the hash-linked chain. A
  *      mutation that does not log is a bug, not a silent success.
  */
+// The log tee is imported FIRST so it is in place before anything else in
+// the process can print. The service runs with no console, so without this
+// a startup failure would leave no trace anywhere.
+import './lib/log.js';
+
 import express from 'express';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -38,6 +43,7 @@ import {
   declarePrice, listPriceDeclarations, reconcilePrice,
   touchRetention, retentionSummary, retentionDetail,
   issueApiKey, verifyApiKey, revokeApiKey, listApiKeys, registerApiKey,
+  findApiKeyByHash, checkpoint, DATA_DIR,
 } from './lib/db.js';
 import { getProver, listProvers, DISCLOSABLE_FIELDS } from './lib/prover.js';
 
@@ -76,7 +82,7 @@ const identity = loadIdentity();
  * If the bootstrap file is deleted but the store still holds the key, the
  * service keeps working: the file is a convenience, the store is the truth.
  */
-const KEY_FILE = path.join(ROOT, 'data', 'api-key.json');
+const KEY_FILE = path.join(DATA_DIR, 'api-key.json');
 
 function ensureKey() {
   if (fs.existsSync(KEY_FILE)) {
@@ -104,7 +110,14 @@ const BOOTSTRAP_KEY = process.env.ATTESTOR_API_KEY || ensureKey();
 
 // Register the bootstrap key into the store so every credential is checked
 // against the same table. A key already present is not re-issued.
-if (!verifyApiKey(BOOTSTRAP_KEY)) {
+//
+// THE LOOKUP MUST IGNORE REVOCATION. If it used verifyApiKey, a bootstrap
+// key that had been REVOKED would look absent, and the service would
+// silently register it again as a fresh, active credential on the next
+// start - so revoking the master key would be undone by a restart. That is
+// the one key an operator is most likely to revoke (it is the seed of
+// trust and it sits in a file on disk), so it must stay revoked.
+if (!findApiKeyByHash(BOOTSTRAP_KEY)) {
   registerApiKey('bootstrap', BOOTSTRAP_KEY);
 }
 
@@ -1072,12 +1085,30 @@ function shutdown(reason) {
   console.log(`[attestor] shutting down (${reason})`);
   try {
     audit('service.stop', 'attestor', { reason });
+    // Fold the write-ahead log into the main file so data/attestor.db is a
+    // complete, self-contained copy of the evidence. TRUNCATE also resets
+    // the WAL file. NOTE: on Windows a stop is an abrupt process
+    // termination, so this hook may never run - which is why every mutation
+    // also checkpoints as it happens.
+    checkpoint('TRUNCATE');
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 1500).unref();
   } catch {
     process.exit(0);
   }
 }
+
+/**
+ * Keep the main database file self-contained while the service runs.
+ *
+ * SQLite in WAL mode leaves recent writes in attestor.db-wal. A copy of
+ * attestor.db on its own would then contain no tables at all, so a backup
+ * taken mid-run would silently lose the audit chain. A checkpoint every
+ * minute bounds that window without paying an fsync on every write.
+ */
+const CHECKPOINT_INTERVAL_MS = 60_000;
+const checkpointTimer = setInterval(() => { checkpoint(); }, CHECKPOINT_INTERVAL_MS);
+checkpointTimer.unref();
 
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 process.on('SIGINT', () => shutdown('SIGINT'));
