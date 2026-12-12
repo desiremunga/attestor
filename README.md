@@ -373,6 +373,8 @@ zero-knowledge, and that evidence is retained rather than deleted.
 | --- | --- |
 | `docs/API-CONTRACT.md` | The authoritative HTTP API |
 | `docs/MCP-TOOLS.md` | The authoritative list of 16 MCP tools |
+| `docs/BUSINESS-BRIEF.md` | Client-facing pitch: the argument, the segments, the sourced regulatory drivers, the competitive landscape, and the honest limits |
+| `docs/MARKET-LANDSCAPE.md` | The full sourced market research behind §9 of the brief — payment protocols, observability, the IETF receipts cluster, procurement demand |
 
 ---
 

@@ -82,10 +82,35 @@ thing to understand about the opportunity:
   rail the client already has, and it only has to be trustworthy and useful.
 
 So Attestor is **complementary to the agent-payment protocols the market is
-standardising on** — it is the receipt and the control that those protocols do
-not provide. "You are already paying per call through x402 / AP2 / your
-existing card rail. Now you can prove what you got, and cap what your agent can
-spend while it does it." Adoption is additive, not a rip-and-replace.
+standardising on** — it is the *delivery and reconciliation* evidence those
+protocols do not provide. That distinction is precise and worth stating out
+loud, because the payment protocols have moved faster than most commentary
+suggests.
+
+x402 now signs an **offer** on every `402` response and a **receipt** on every
+`200` response, and Google's AP2 produces a Checkout Mandate + Receipt and a
+Payment Mandate + Receipt that its own specification calls "a non-repudiable
+picture of the transaction". Both are real. But both bind the **payment**, not
+the **delivery**:
+
+- an x402 receipt carries **no amount and no hash of what was returned**, so it
+  proves *payer X paid for resource Y at time T* — not that the service
+  delivered what it promised, and not that the amount matches consumption;
+- x402's `upto` scheme caps **per request, not cumulatively**, and the cap is
+  enforced by the server's own metering;
+- the x402 specification explicitly warns verifiers to "distinguish between
+  signature validity and signer authorisation" — *"a valid signature proves
+  that a specific key signed the artifact. It does not prove that the key was
+  authorized to sign on behalf of the service identified by the `resourceUrl`."*
+  That gap is a **feature of the category**, not an oversight, and Attestor
+  reports it the same way: the witness role is a signed self-declaration
+  (§4), not proof of node identity.
+
+So the pitch is: *"You are already paying per call through x402 / AP2 / your
+existing card rail. That settles the money. Now you can prove **what came
+back**, and **cap what your agent can spend** while it does it."* Adoption is
+additive, not a rip-and-replace, and we do not re-implement their rails.
+See §9 for the full layer-by-layer comparison.
 
 It is equally complementary to the observability platforms enterprises already
 run: *"You already trace. That is fine — keep it. This is the part the buyer
@@ -110,6 +135,18 @@ changes.
 
 - Agents are in production and hold real budgets. This was a theoretical
   problem in 2024; it is a line item in 2026.
+- **The spend-control gap is measured, not asserted.** A Bain & Company survey
+  of 150 CFOs and finance leaders at companies with over $1bn revenue found
+  **77% report unexpected or unbudgeted agentic AI costs**, but only **17%
+  can automatically slow or stop agents when they reach a spending limit**
+  ([Bain](https://www.bain.com/insights/ai-agents-are-spending-are-cfos-in-control/)).
+  Forrester's Kevin Ogunsua described a surprise OpenAI invoice that
+  "roughly equaled what the organization normally spent over a year"
+  ([TechTarget](https://www.techtarget.com/news/ai-spending-horror-show-put-agents-on-a-budget-and-demand-results/874000/)),
+  and MCP's own x402 RFC cites a developer who ran up **$2,800 in 60 seconds**
+  because MCP has no protocol-level budget mechanism
+  ([RFC 3229](https://github.com/modelcontextprotocol/modelcontextprotocol/issues/3229)).
+  Control is the unmet need with a number attached.
 - Agent-payment protocols have made per-call AI commerce *normal*, which means
   the volume of unattested micro-transactions is about to become very large.
 - Accountability obligations for AI systems are **in force now, not next year**
@@ -329,6 +366,176 @@ Stated so that nobody repeats these claims in a pitch:
   2 Aug 2028. A pitch built on "the AI Act logging deadline is next year"
   would be wrong. Say *2027*, and say the deferral is why the window is open.
 
+
+---
+
+## 9. The competitive landscape, and where Attestor actually sits
+
+Full research with the complete citation map: **`docs/MARKET-LANDSCAPE.md`**.
+This section is the pitch-relevant summary; every claim there links to a
+primary source, and its §7 lists the verification gaps.
+
+### 9.1 What the agent-payment protocols actually guarantee
+
+| Layer | x402 | AP2 | Visa VIC/TAP | Mastercard Agent Pay | MCP core |
+|---|---|---|---|---|---|
+| Settlement | Yes (onchain, facilitator) | Via underlying rails | Card network | Card network | **None** |
+| Pre-purchase authorisation scope | Per-request max (`upto`), escrow (`auth-capture`) | Yes — mandates, amount range, budget, recurrence, payees | Consent instructions, spend-max UI | Verifiable intent, registered agents, spending limits | **None** |
+| Cumulative spend cap | **No** (per request only) | Yes (Budget + Amount Range) | Consumer-set consent limit | Business-set spending limits | **None** |
+| Signed receipt of the *interaction* | Yes — offer/receipt, **no amount** | Mandate + receipt pair, "non-repudiable picture" | Transaction records, not buyer-verifiable | Network tokens, trust framework | **None** |
+| **Evidence of what was delivered** | **No** | **No** | **No** | **No** | **No** |
+| **Price reconciliation** | **No** | **No** | **No** | **No** | **No** |
+
+The last two rows are the whole opportunity. Authorisation and settlement are
+well covered by several competing schemes — and are **not** where Attestor
+competes. Delivery evidence and reconciliation are covered by none.
+
+Two facts worth having in your pocket:
+
+- **MCP has no payment core.** The `2026-07-28` MCP specification contains no
+  payment, budget, settlement or reconciliation semantics, and there is no
+  merged Payments extension. SEP-2007 ("Payment Support for MCP Servers")
+  was **closed** 2026-02-02 and the x402 metering RFC was **closed**
+  2026-10-31. x402 supplies the payment semantics over MCP in practice; the
+  protocol itself does not.
+- **The authorisation-signer gap is acknowledged industry-wide.** x402's own
+  spec tells verifiers to distinguish signature validity from signer
+  authorisation. The IETF receipt drafts all state their own non-guarantees
+  ("A receipt shows who signed the recorded bytes. **It does not show that the
+  recorded result is true.**"). Attestor stating its limits is not a weakness
+  in this market — it is the credibility signal buyers' audit clauses ask for.
+
+### 9.2 Observability is not an evidence layer
+
+LangSmith, Braintrust, Arize Phoenix, Langfuse and W&B Weave all record
+agent runs well. None of them produces a **buyer-verifiable signed receipt**,
+a **spend-capped authorisation**, a **binding to a settlement record**, or a
+**price reconciliation**. Two structural reasons:
+
+- **Trust direction.** These are operator-side platforms. The buyer of an AI
+  *service* typically has no access to the service operator's trace store at
+  all. Self-hosting changes custody, not verifiability.
+- **Spend control sits in a different product.** LiteLLM, Portkey, Helicone,
+  OpenMeter and the cloud gateways cap token spend — but they are caps on the
+  buyer's own traffic, issued by the buyer. Attestor's permit is issued *to*
+  the agent and enforced *at the access point*, so the counterparty can check
+  it.
+
+OpenTelemetry's GenAI semantic conventions are the natural substrate — a
+common wire format for LLM and agent spans — but its status is still
+*Development*, and a wire format has no signature, no pinned issuer key, no
+tamper-evident chain and no authorisation object.
+
+> Observability answers *"what did my agent do?"* inside my own perimeter.
+> An evidence layer answers *"can the counterparty independently verify what
+> was authorised, what was served, and what was charged?"*
+
+### 9.3 Is there a category name? Yes — and Attestor should adopt it
+
+There is **no standardised name**, but the vocabulary has converged, and
+mostly around one word.
+
+The **IETF Datatracker** now carries a dense cluster of *Individual
+Submissions* on signed receipts for AI agents:
+
+- `draft-nelson-agent-delegation-receipts` — *"a signed record of what a human
+  principal authorized an AI agent to do, for how long, and under what
+  instructions"*, carrying **scope, hard boundaries, a validity window**, a
+  hash of the operator's instructions, scope attenuation for multi-agent
+  chains and a revocation registry with cascade semantics. This is
+  **Attestor's permit, standardised.**
+- `draft-tsyrulnikov-rats-attested-inference-receipt` — Attested Inference
+  Receipt: a COSE_Sign1 envelope binding model identity, input/output hashes
+  and attestation metadata. Explicitly *"Attester-signed Evidence, not an
+  appraisal verdict."*
+- `draft-xkumakichi-xaip-receipts` — Signed Execution Receipts for AI agent
+  tool calls, with an optional caller co-signature.
+- `draft-farley-acta-signed-receipts` — **Ed25519 over RFC 8785 canonical
+  JSON**, aimed squarely at the MCP ecosystem, "independently verifiable
+  without contacting the issuer."
+- `draft-bailey-scitt-agent-session-receipt` — hash-chained causal provenance
+  with a **head commitment that detects local truncation and whole-store
+  rollback**.
+- `draft-schrock-action-remedy-receipts` — the missing reconciliation
+  primitive: *"Indeterminate outcomes remain fenced until authenticated
+  reconciliation."*
+- `draft-martinalli-open-purchase-receipts` — the clearest articulation of the
+  category: *"attest defines an evidence layer… a signed receipt envelope the
+  store issues once, at the point of purchase, that the buyer keeps like a
+  paper receipt and that anyone… can verify offline, forever, against the
+  issuer's own published key material."*
+
+**Position Attestor as an implementation of the emerging category** — *"signed
+receipts for AI agents"*, with *"evidence layer"* as the practitioner-facing
+term — rather than inventing a competing label. And **interoperate with the
+shared envelope vocabulary** rather than inventing one: COSE_Sign1 or JWS,
+Ed25519 with an optional ML-DSA hybrid profile, RFC 8785 canonicalisation,
+content hashes instead of content, hash chaining, explicit non-guarantees,
+optional transparency anchoring.
+
+Two adjacent drafts are worth naming because they are close to what Attestor
+already does and would make the product easier to sell to a standards-aware
+buyer: the **OpenID Foundation's AAuth Budgets 1.0** (a `budget` claim in
+auth/resource tokens — a ceiling on what an agent may consume, enforced by the
+resource, with a consumption record and idempotent reconciliation) and the
+**EMILIA authorisation receipts** draft, which states its own limits plainly:
+*"Offline verification does not establish current revocation status, global
+non-replay, comprehension, legality, safety, or execution."*
+
+### 9.4 What buyers ask for today — and the whitespace
+
+Audit clauses are already a template market. Standard AI-vendor clause
+libraries require the right to audit (or SOC 2 reports) and *"additional
+attestations for AI-specific controls"*, advance notice of material model
+changes with rollback, and 24–72 hour incident notification
+([Aona](https://aona.ai/resources/templates/ai-vendor-contract-clauses/)).
+Right-to-audit clauses are already a standard term, and they already
+explicitly cover *"verifying payments and royalties, license usage,
+regulatory compliance, and security"* ([gc.ai](https://gc.ai/clauses/right-to-audit)).
+
+**What none of them asks for is a counterparty-verifiable signed receipt that
+the buyer holds and can check offline.** Every current clause asks for
+*vendor-controlled* evidence — SOC 2 reports, attestations, logs the vendor
+chooses to expose. That is the whitespace, and it is the same whitespace
+Attestor's two-sided model was built for.
+
+The academic case is that this is not merely a procurement gap. Research on
+adversarial billing notes that per-token billing is *"hard to audit by
+design"* because providers hide model, tokenizer and execution — producing
+*"a trust paradox: every audit must trust some artifact, but current
+frameworks trust exactly the ones a provider has the strongest reason to
+manipulate"* — and that software-only model-substitution detection is
+*"fundamentally unreliable"*. Agent misbehaviour in commercial roles is
+documented: Anthropic's Project Vend records Claude making pricing and
+discount errors and hallucinating payment details, instructing customers to
+remit to the wrong account.
+
+### 9.5 Where this leaves the roadmap
+
+The research names four concrete interop targets, in priority order:
+
+1. **IETF envelope compatibility** — offer receipts in COSE_Sign1 or JWS over
+   RFC 8785, with an optional ML-DSA hybrid profile, so an Attestor receipt
+   is verifiable by the same tooling that verifies an IETF draft receipt.
+2. **`draft-nelson-agent-delegation-receipts` permit shape** — scope, hard
+   boundaries, validity window, revocation registry, delegation attenuation.
+   Attestor's permit already has scope, expiry and revocation; the
+   attenuation and registry semantics are the gap.
+3. **The `Finest-AI/inference-receipts` `money.*` reconciliation fields** —
+   `served_cost`, `counterfactual_cost`, `counterfactual_basis`, `savings`,
+   `savings_state` (`measured_at_serve` | `estimated` | `reconciled`), `fee`,
+   `fee_basis` — with their **"no naked numbers"** rule: every derived figure
+   carries a companion field naming how it was derived, because a savings
+   number whose basis is unstated is an advertisement, not a record.
+4. **Content-minimal by construction** — bind request and response by hash,
+   never carry prompts or completions, so a receipt is safe to mail to an
+   auditor. That is a requirement, not a nicety: traces that capture content
+   are a data-protection liability in an artefact that travels.
+
+None of these is implemented today. Attestor's receipt is Ed25519-signed over
+its own canonical payload with a hash-linked chain — which is the right
+*shape*, and simply not yet wire-compatible with the emerging envelope
+vocabulary. Saying so is better than implying conformance.
 
 ---
 
