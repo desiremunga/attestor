@@ -36,7 +36,7 @@ import { fileURLToPath } from 'node:url';
 import {
   db, ROOT, loadIdentity, nowIso, newId, sha256, canonicalJson,
   audit, verifyChain, counts,
-  createAgent, getAgent, listAgents,
+  createAgent, getAgent, listAgents, deleteAgent,
   getDeployment, setDeployment, DEPLOYMENT_MODES,
   createPermit, getPermit, listPermits, revokePermit, checkPermit, addSpend,
   createOutcome, getOutcome, listOutcomes, verifyAttestation,
@@ -270,6 +270,21 @@ app.post('/api/agents', requireKey, wrap(async (req, res) => {
   res.status(201).json(createAgent({ name, kind, publicKey }));
 }));
 
+app.delete('/api/agents/:id', requireKey, wrap(async (req, res) => {
+  // Removal is explicit and leaf-only: an agent that anything references
+  // is refused, so no evidence is ever orphaned by a cascade.
+  const result = deleteAgent(req.params.id);
+  if (!result.removed) {
+    if (result.reason === 'not_found') throw bad('No such agent.', 'NOT_FOUND', 404);
+    throw bad(
+      `Agent ${req.params.id} has ${result.permitCount} permit(s) and ${result.outcomeCount} outcome(s). Evidence is never deleted: revoke its permits instead.`,
+      'AGENT_HAS_EVIDENCE',
+      409,
+    );
+  }
+  res.json({ removed: true, agent: result.agent });
+}));
+
 app.get('/api/agents', wrap(async (req, res) => {
   res.json({ agents: listAgents() });
 }));
@@ -372,6 +387,86 @@ function validateNodeUrl(raw) {
     throw bad('nodeUrl must be a plain base URL with no query string or fragment.');
   }
   return trimmed.replace(/\/+$/, '');
+}
+
+/*
+ * THE ENDPOINT MAY NOT LEAVE THE SLOT PATH.
+ *
+ * The call is made to <nodeUrl>/aim/<slot><endpoint>. If an endpoint can
+ * contain '..', then '/aim/1/../../info' is normalised by the HTTP client
+ * straight to '/info' - so a permit granted for one endpoint could read
+ * any other path on the node. The endpoint is therefore a plain path
+ * under the slot: no traversal, no query, no fragment, no percent
+ * encoding (which is where encoded traversal hides).
+ */
+function validateEndpoint(raw) {
+  if (typeof raw !== 'string' || raw.trim().length === 0) {
+    throw bad('endpoint is required.');
+  }
+  const value = raw.trim();
+  if (value.length > 200) throw bad('endpoint must be at most 200 characters.');
+  if (!value.startsWith('/')) throw bad('endpoint must start with "/".');
+  if (value.includes('//')) throw bad('endpoint must not contain "//".');
+  if (value.includes('..')) throw bad('endpoint must not contain "..".');
+  if (value.includes('%')) throw bad('endpoint must not be percent-encoded.');
+  if (value.includes('?')) throw bad('endpoint must not contain a query string.');
+  if (value.includes('#')) throw bad('endpoint must not contain a fragment.');
+  if (value.includes('\\')) throw bad('endpoint must not contain a backslash.');
+  return value;
+}
+
+/*
+ * WHICH HOSTS MAY THIS SERVICE BE TOLD TO CALL?
+ *
+ * The node URL of a CALL is chosen by the caller, and the caller may be an
+ * agent holding the MCP key. Without a rule, Attestor becomes a request
+ * proxy for the operator's own network: a cloud metadata endpoint, a
+ * database admin page, a service on the LAN.
+ *
+ * The rule is deliberately simple and does no DNS:
+ *
+ *   - a PUBLIC host may be called by anyone. Calling a node on the
+ *     internet is the whole point of buyer mode.
+ *   - a PRIVATE, LOOPBACK, LINK-LOCAL or CGNAT host may be called ONLY if
+ *     the operator has declared exactly that node URL. The operator can
+ *     approve a node on their own machine; a caller cannot invent one.
+ *
+ * The check is on the LITERAL host, so a public hostname that resolves to
+ * a private address is NOT caught. That is a real limit and is stated
+ * rather than hidden.
+ */
+function isPrivateHost(host) {
+  const h = String(host || '').toLowerCase();
+  if (!h) return true;
+  if (h === 'localhost' || h.endsWith('.localhost')) return true;
+  if (h.endsWith('.local') || h.endsWith('.internal') || h.endsWith('.home.arpa')) return true;
+  const bare = h.startsWith('[') ? h.slice(1, h.indexOf(']') > 0 ? h.indexOf(']') : undefined) : h;
+  if (bare === '::1' || bare === '::') return true;
+  const m = bare.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (!m) return false; // a hostname: treated as public
+  const a = Number(m[1]);
+  const b = Number(m[2]);
+  if (a === 127) return true;                       // loopback
+  if (a === 10) return true;                        // private
+  if (a === 192 && b === 168) return true;           // private
+  if (a === 172 && b >= 16 && b <= 31) return true; // private
+  if (a === 169 && b === 254) return true;           // link-local (cloud metadata)
+  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+  if (a === 0) return true;                         // "this network"
+  return false;
+}
+
+function assertNodeAllowed(rawNodeUrl, declaredNodeUrl) {
+  const url = validateNodeUrl(rawNodeUrl);
+  if (!url) return null;
+  if (!isPrivateHost(new URL(url).hostname)) return url;
+  let declared = null;
+  try { declared = validateNodeUrl(declaredNodeUrl); } catch { declared = null; }
+  if (declared && declared === url) return url;
+  throw bad(
+    `This instance will not call ${url}: that is a private or local address the operator has not declared. Declare it as the node URL first, or call a node on the public internet.`,
+    'NODE_NOT_DECLARED',
+  );
 }
 
 /*
@@ -630,7 +725,12 @@ app.post('/api/disclose', requireKey, wrap(async (req, res) => {
   const attestation = outcome.attestation ?? outcome.attestationJson ?? null;
   const payload = attestation?.payload ?? attestation?.payloadJson ?? null;
   if (!payload) throw bad('This outcome carries no attestation to disclose.', 'BAD_REQUEST', 400);
-  const prover = getProver(req.body?.scheme ?? null);
+  let prover;
+  try {
+    prover = getProver(req.body?.scheme ?? null);
+  } catch (err) {
+    throw bad(err.message, 'BAD_REQUEST', 400);
+  }
   let disclosure;
   try {
     disclosure = prover.disclose(payload, fields);
@@ -766,7 +866,7 @@ app.get('/api/outcomes', wrap(async (req, res) => {
       agentId: req.query.agentId ?? null,
       permitId: req.query.permitId ?? null,
       nodeLicence: req.query.nodeLicence ?? null,
-      limit: req.query.limit ? Number(req.query.limit) : 200,
+      limit: req.query.limit !== undefined ? num(req.query.limit, 'limit', { integer: true, min: 1, max: 1000 }) : 200,
     }),
   });
 }));
@@ -844,13 +944,21 @@ async function runAimCall(req, res) {
   // goes to that node and names that licence without repeating either.
   // When the node comes up, nothing is rebuilt, redeployed or re-declared;
   // the same installation starts producing evidence.
-  const nodeUrl = body.nodeUrl ?? (deployment.mode === 'node' ? deployment.nodeUrl : null);
+  //
+  // The declared node is the default in BOTH modes, and a private or local
+  // address may only be called if the operator declared it. A caller that
+  // names some other private host - a metadata service, a LAN admin page -
+  // is refused rather than proxied.
+  const nodeUrl = assertNodeAllowed(
+    body.nodeUrl ?? deployment.nodeUrl ?? null,
+    deployment.nodeUrl,
+  );
   if (!nodeUrl) {
     throw bad('nodeUrl is required.');
   }
   const nodeLicence = body.nodeLicence ?? (deployment.mode === 'node' ? deployment.nodeLicence : null);
   const aimSlot = num(body.aimSlot, 'aimSlot', { integer: true, min: 0 });
-  const endpoint = str(body.endpoint, 'endpoint', { max: 200 });
+  const endpoint = validateEndpoint(body.endpoint);
   const method = String(body.method ?? 'POST').toUpperCase();
   const payload = body.payload ?? {};
   const timeoutMs = num(body.timeoutMs ?? 15000, 'timeoutMs', { min: 1000, max: 120000 });
@@ -872,12 +980,15 @@ async function runAimCall(req, res) {
   const declaredForCap = latestDeclaredPrice({ nodeLicence, aimSlot, endpoint });
   const authorisedAmount = declaredForCap ? Number(declaredForCap.declaredPrice) : 0;
 
-  const check = checkPermit(permitId, { method, amount: authorisedAmount });
+  const check = checkPermit(permitId, { method, amount: authorisedAmount, aimSlot, endpoint });
   if (!check.permitted) {
+    const why = {
+      spend_cap_exceeded: `the declared price ${authorisedAmount} for ${endpoint} would take the cumulative spend past the cap of ${check.permit?.spendCap}`,
+      endpoint_mismatch: `the permit was granted for endpoint ${check.permit?.endpoint}, not ${endpoint}`,
+      slot_mismatch: `the permit was granted for slot ${check.permit?.aimSlot}, not ${aimSlot}`,
+    };
     const err = bad(
-      check.reason === 'spend_cap_exceeded'
-        ? `Permit does not authorise this call: the declared price ${authorisedAmount} for ${endpoint} would take the cumulative spend past the cap of ${check.permit.spendCap}.`
-        : `Permit does not authorise this call: ${check.reason}.`,
+      `Permit does not authorise this call: ${why[check.reason] ?? check.reason}.`,
       check.reason === 'not_found' ? 'NOT_FOUND' : 'PERMIT_DENIED',
       check.reason === 'not_found' ? 404 : 403,
     );
@@ -899,6 +1010,36 @@ async function runAimCall(req, res) {
       if (declared !== actual) {
         throw bad(
           `This instance is a node-side witness for ${declared}, so it cannot produce a receipt for ${actual}.`,
+          'DEPLOYMENT_MISMATCH',
+          409,
+        );
+      }
+    }
+    // THE NODE MUST REPORT THE LICENCE THIS INSTANCE WITNESSES.
+    //
+    // Declaring a licence is the operator's own statement about their node.
+    // If the node at the declared URL reports a DIFFERENT licence, then a
+    // receipt signed here would be evidence about a node this instance has
+    // not named - so the call is refused rather than signed.
+    if (deployment.nodeLicence) {
+      let reported = null;
+      try {
+        const infoRes = await fetch(`${nodeUrl.replace(/\/+$/, '')}/info`, {
+          headers: { Accept: 'application/json' },
+          signal: AbortSignal.timeout(5000),
+        });
+        if (infoRes.ok) {
+          const infoText = await readBounded(infoRes);
+          let parsed = null;
+          try { parsed = infoText ? JSON.parse(infoText) : null; } catch { parsed = null; }
+          reported = pickNodeInfo(parsed)?.licence ?? null;
+        }
+      } catch {
+        reported = null;
+      }
+      if (reported && reported !== deployment.nodeLicence) {
+        throw bad(
+          `The node at ${nodeUrl} reports licence ${reported}, but this instance witnesses ${deployment.nodeLicence}. A receipt about a node this instance has not named would be evidence about the wrong node.`,
           'DEPLOYMENT_MISMATCH',
           409,
         );
@@ -928,7 +1069,9 @@ async function runAimCall(req, res) {
       signal: controller.signal,
     });
     status = response.status;
-    const text = await response.text();
+    // The node's own response is BOUNDED. A hostile or broken node that
+    // streams without end must not be able to grow this process's memory.
+    const text = await readBounded(response, 1024 * 1024);
     try { responseBody = text ? JSON.parse(text) : null; } catch { responseBody = text; }
 
     if (status === 402) {
@@ -942,7 +1085,15 @@ async function runAimCall(req, res) {
           headers: { Accept: 'application/json' },
           signal: AbortSignal.timeout(5000),
         });
-        if (infoRes.ok) nodeInfo = await infoRes.json();
+        if (infoRes.ok) {
+          const infoText = await readBounded(infoRes);
+          let parsed = null;
+          try { parsed = infoText ? JSON.parse(infoText) : null; } catch { parsed = null; }
+          // Only the node's IDENTITY FIELDS are returned. Whatever else the
+          // node chose to put in its /info body is neither the caller's
+          // business nor evidence about anything.
+          nodeInfo = pickNodeInfo(parsed);
+        }
       } catch {
         nodeInfo = null;
       }
@@ -1051,9 +1202,9 @@ app.post('/api/prices/declare', requireKey, wrap(async (req, res) => {
   res.status(201).json(declarePrice({
     nodeLicence: str(body.nodeLicence, 'nodeLicence', { max: 200 }),
     aimSlot: num(body.aimSlot, 'aimSlot', { integer: true, min: 0 }),
-    endpoint: str(body.endpoint, 'endpoint', { max: 200 }),
+    endpoint: validateEndpoint(body.endpoint),
     declaredPrice: num(body.declaredPrice, 'declaredPrice', { min: 0 }),
-    currency: body.currency ?? 'USDC',
+    currency: str(body.currency ?? 'USDC', 'currency', { max: 16 }),
   }));
 }));
 
@@ -1061,7 +1212,7 @@ app.get('/api/prices/declared', wrap(async (req, res) => {
   res.json({
     declarations: listPriceDeclarations({
       nodeLicence: req.query.nodeLicence ?? null,
-      aimSlot: req.query.aimSlot !== undefined ? Number(req.query.aimSlot) : null,
+      aimSlot: req.query.aimSlot !== undefined ? num(req.query.aimSlot, 'aimSlot', { integer: true, min: 0 }) : null,
       endpoint: req.query.endpoint ?? null,
     }),
   });
@@ -1074,7 +1225,7 @@ app.get('/api/prices/check', wrap(async (req, res) => {
     : 0;
   res.json(reconcilePrice({
     nodeLicence: req.query.nodeLicence ?? null,
-    aimSlot: req.query.aimSlot !== undefined ? Number(req.query.aimSlot) : null,
+    aimSlot: req.query.aimSlot !== undefined ? num(req.query.aimSlot, 'aimSlot', { integer: true, min: 0 }) : null,
     endpoint: req.query.endpoint ?? null,
     observed,
     tolerancePct,
@@ -1133,7 +1284,9 @@ app.get('/api/proof-of-work', wrap(async (req, res) => {
 // ---------------------------------------------------------------------------
 
 app.get('/api/audit', wrap(async (req, res) => {
-  const limit = req.query.limit ? Number(req.query.limit) : 200;
+  const limit = req.query.limit !== undefined
+    ? num(req.query.limit, 'limit', { integer: true, min: 1, max: 1000 })
+    : 200;
   const rows = db
     .prepare('SELECT * FROM audit ORDER BY seq DESC LIMIT ?')
     .all(limit)

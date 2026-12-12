@@ -1,0 +1,236 @@
+/**
+ * THE HARDENED EDGES OF THE HTTP API.
+ *
+ * These are the paths where a client-supplied value becomes an outbound
+ * request, becomes a stored string, or becomes a server error it should not
+ * be. Each one is a place where a caller could learn or do something the
+ * operator never intended.
+ *
+ * It runs against its OWN server, its OWN database and its OWN fake node on
+ * its OWN ports, so it can never touch production evidence.
+ *
+ * Questions:
+ *   H1  Can a caller point a call at an arbitrary URL? (SSRF)
+ *   H2  Can a call leak the whole /info body of whatever it talked to?
+ *   H3  Can an endpoint escape the /aim/<slot>/ path it was granted?
+ *   H4  Will a node-side witness sign a receipt about a node that reports
+ *       a DIFFERENT licence from the one it declares?
+ *   H5  Is an unknown prover scheme a client error or a server error?
+ *   H6  Is a non-string currency a client error or a server error?
+ *   H7  Is a non-numeric query filter a client error?
+ *   H8  Is an unbounded or negative limit refused?
+ *   H9  Does a read-only permit really refuse a write?
+ *   H10 Is a permit bound to the slot and the endpoint it was issued for?
+ */
+import { spawn } from 'node:child_process';
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = fileURLToPath(new URL('..', import.meta.url));
+const SCRATCH = path.join(ROOT, 'data', 'test-api-hardening');
+const PORT = 8901;
+const NODE_PORT = 8902;
+const OTHER_PORT = 8903;   // a stand-in for an internal service
+const BOOT = 'att_api_hardening_0123456789abcdef';
+
+let pass = 0, fail = 0;
+function check(name, ok, detail) {
+  if (ok) { pass++; console.log(`  PASS  ${name}${detail ? ' - ' + detail : ''}`); }
+  else { fail++; console.log(`  FAIL  ${name}${detail ? ' - ' + detail : ''}`); }
+}
+
+fs.rmSync(SCRATCH, { recursive: true, force: true });
+fs.mkdirSync(SCRATCH, { recursive: true });
+
+// --- the fake node ---------------------------------------------------------
+const node = http.createServer((req, res) => {
+  if (req.url === '/info') {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ licence: 'LIC-NODE', name: 'node', secret: 'INTERNAL-ONLY-VALUE' }));
+    return;
+  }
+  if (req.url.includes('/cost60')) {
+    res.writeHead(402, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ costData: { estimated_cost: 60 } }));
+    return;
+  }
+  res.writeHead(200, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify({ ok: true, echo: req.url }));
+});
+await new Promise((r) => node.listen(NODE_PORT, '127.0.0.1', r));
+
+// --- a stand-in for an internal service ------------------------------------
+const other = http.createServer((req, res) => {
+  res.writeHead(200, { 'Content-Type': 'text/plain' });
+  res.end('INTERNAL-METADATA-SECRET');
+});
+await new Promise((r) => other.listen(OTHER_PORT, '127.0.0.1', r));
+
+const svc = spawn(process.execPath, [path.join(ROOT, 'backend', 'server.js')], {
+  env: {
+    ...process.env,
+    ATTESTOR_PORT: String(PORT),
+    ATTESTOR_DATA_DIR: SCRATCH,
+    ATTESTOR_DB: path.join(SCRATCH, 'hardening.db'),
+    ATTESTOR_API_KEY: BOOT,
+  },
+  stdio: 'ignore',
+});
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function waitUp() {
+  for (let i = 0; i < 120; i++) {
+    try { const r = await fetch(`http://127.0.0.1:${PORT}/api/health`); if (r.ok) return true; } catch { /* not up */ }
+    await sleep(200);
+  }
+  return false;
+}
+async function api(method, p, body, key = BOOT) {
+  const r = await fetch(`http://127.0.0.1:${PORT}${p}`, {
+    method,
+    headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  // The body is read ONCE. Calling r.json() and then r.text() reads the
+  // stream twice, so the second read is empty and every failure message
+  // would report a blank response.
+  const text = await r.text().catch(() => '');
+  let j = null; try { j = JSON.parse(text); } catch { /* not json */ }
+  return { status: r.status, body: j, text };
+}
+
+try {
+  if (!await waitUp()) throw new Error('the scratch service did not start');
+  const expiry = new Date(Date.now() + 3600_000).toISOString();
+  const agent = (await api('POST', '/api/agents', { name: 'hardening', kind: 'remote' })).body.id;
+  const mkPermit = async (scope, endpoint = '/x') => (await api('POST', '/api/permits', {
+    agentId: agent, aimSlot: 0, endpoint, scope, expiryAt: expiry, spendCap: 0,
+  })).body;
+
+  // THE OPERATOR DECLARES THE NODE THIS INSTANCE MAY TALK TO.
+  //
+  // A private or local address is only callable once the operator has
+  // declared it. That is what stops a caller from pointing a call at an
+  // internal service this machine happens to be able to reach.
+  await api('POST', '/api/deployment', { mode: 'buyer', nodeUrl: `http://127.0.0.1:${NODE_PORT}` });
+
+  // ---- H1: an arbitrary nodeUrl must be refused ---------------------------
+  const p1 = await mkPermit(['read', 'write']);
+  const ssrf = await api('POST', '/api/call/aim', {
+    permitId: p1.id, nodeUrl: `http://127.0.0.1:${OTHER_PORT}`, aimSlot: 0, endpoint: '/secret.txt', method: 'GET',
+  });
+  check('H1 a call cannot be pointed at an arbitrary URL', ssrf.status === 400, `got ${ssrf.status} ${ssrf.text.slice(0, 160)}`);
+
+  // ---- H3: the endpoint may not escape the AIM slot path ------------------
+  const traversal = await api('POST', '/api/call/aim', {
+    permitId: p1.id, nodeUrl: `http://127.0.0.1:${NODE_PORT}`, aimSlot: 0, endpoint: '/../../info', method: 'POST',
+  });
+  check('H3 an endpoint cannot escape the AIM slot path', traversal.status === 400, `got ${traversal.status} ${traversal.text.slice(0, 160)}`);
+
+  // ---- H2: the node's /info body must be filtered -------------------------
+  const costPermit = await mkPermit(['write'], '/cost60');
+  await api('POST', '/api/prices/declare', {
+    nodeLicence: 'LIC-NODE', aimSlot: 0, endpoint: '/cost60', declaredPrice: 60, currency: 'USDC',
+  });
+  const priced = await api('POST', '/api/call/aim', {
+    permitId: costPermit.id, nodeUrl: `http://127.0.0.1:${NODE_PORT}`, nodeLicence: 'LIC-NODE',
+    aimSlot: 0, endpoint: '/cost60', method: 'POST',
+  });
+  const infoText = JSON.stringify(priced.body?.payment?.nodeInfo ?? null);
+  check('H2 the node info in the response carries no arbitrary fields',
+    !/INTERNAL-ONLY-VALUE|secret/i.test(infoText), infoText.slice(0, 200));
+  check('H2 the node identity fields are still reported',
+    priced.body?.payment?.nodeInfo?.licence === 'LIC-NODE', infoText.slice(0, 200));
+
+  // ---- H4: a node-side witness refuses a node with another licence -------
+  await api('POST', '/api/deployment', {
+    mode: 'node', nodeLicence: 'MY-LIC', nodeUrl: `http://127.0.0.1:${NODE_PORT}`,
+  });
+  const mismatch = await api('POST', '/api/call/aim', {
+    permitId: p1.id, aimSlot: 0, endpoint: '/x', method: 'POST',
+  });
+  check('H4 a node-side witness refuses a node that reports another licence',
+    mismatch.status >= 400, `got ${mismatch.status} ${mismatch.text.slice(0, 200)}`);
+  check('H4 the refusal is named as a deployment mismatch',
+    /MISMATCH/i.test(mismatch.text), mismatch.text.slice(0, 200));
+  await api('POST', '/api/deployment', { mode: 'buyer', nodeUrl: `http://127.0.0.1:${NODE_PORT}` });
+
+  // ---- H5: an unknown prover scheme is a client error ---------------------
+  const outcome = await api('POST', '/api/call/aim', {
+    permitId: p1.id, nodeUrl: `http://127.0.0.1:${NODE_PORT}`, aimSlot: 0, endpoint: '/x', method: 'POST',
+  });
+  const outcomeId = outcome.body?.outcome?.id;
+  const badScheme = await api('POST', '/api/disclose', { outcomeId, scheme: 'nope' });
+  check('H5 an unknown prover scheme is a 400, not a 500', badScheme.status === 400,
+    `got ${badScheme.status} ${badScheme.text.slice(0, 160)}`);
+
+  // ---- H6: a non-string currency is a client error ------------------------
+  const badCurrency = await api('POST', '/api/prices/declare', {
+    nodeLicence: 'LIC-NODE', aimSlot: 0, endpoint: '/x', declaredPrice: 1, currency: { evil: true },
+  });
+  check('H6 a non-string currency is a 400, not a 500', badCurrency.status === 400,
+    `got ${badCurrency.status} ${badCurrency.text.slice(0, 160)}`);
+
+  // ---- H7: a non-numeric query filter is a client error -------------------
+  const badSlot = await api('GET', '/api/prices/declared?aimSlot=abc');
+  check('H7 a non-numeric aimSlot filter is a 400', badSlot.status === 400,
+    `got ${badSlot.status} ${badSlot.text.slice(0, 160)}`);
+
+  // ---- H8: a negative or non-numeric limit is refused ---------------------
+  const negLimit = await api('GET', '/api/outcomes?limit=-1');
+  check('H8 a negative limit is refused', negLimit.status === 400, `got ${negLimit.status} ${negLimit.text.slice(0, 160)}`);
+  const nanLimit = await api('GET', '/api/audit?limit=abc');
+  check('H8 a non-numeric limit is refused', nanLimit.status === 400, `got ${nanLimit.status} ${nanLimit.text.slice(0, 160)}`);
+
+  // ---- H9: a read-only permit refuses a write ----------------------------
+  const ro = await mkPermit(['read']);
+  const roWrite = await api('POST', '/api/call/aim', {
+    permitId: ro.id, nodeUrl: `http://127.0.0.1:${NODE_PORT}`, aimSlot: 0, endpoint: '/x', method: 'POST',
+  });
+  check('H9 a read-only permit refuses a POST', roWrite.status === 403,
+    `got ${roWrite.status} ${roWrite.text.slice(0, 160)}`);
+
+  // ---- H10: a permit is bound to its slot and its endpoint -----------------
+  const bound = await mkPermit(['write'], '/x');
+  const wrongEndpoint = await api('POST', '/api/call/aim', {
+    permitId: bound.id, nodeUrl: `http://127.0.0.1:${NODE_PORT}`, aimSlot: 0, endpoint: '/other', method: 'POST',
+  });
+  check('H10 a permit cannot be spent on an endpoint it was not issued for',
+    wrongEndpoint.status === 403, `got ${wrongEndpoint.status} ${wrongEndpoint.text.slice(0, 160)}`);
+  const wrongSlot = await api('POST', '/api/call/aim', {
+    permitId: bound.id, nodeUrl: `http://127.0.0.1:${NODE_PORT}`, aimSlot: 3, endpoint: '/x', method: 'POST',
+  });
+  check('H10 a permit cannot be spent on a slot it was not issued for',
+    wrongSlot.status === 403, `got ${wrongSlot.status} ${wrongSlot.text.slice(0, 160)}`);
+  // ---- H11: an agent may be removed only when nothing references it -------
+  const leaf = await api('POST', '/api/agents', { name: 'leaf-probe', kind: 'remote' });
+  const leafId = leaf.body?.id;
+  const removed = await api('DELETE', `/api/agents/${leafId}`);
+  check('H11 an agent with no evidence can be removed', removed.status === 200 && removed.body?.removed === true,
+    `got ${removed.status} ${removed.text.slice(0, 160)}`);
+  const gone = await api('GET', `/api/agents/${leafId}`);
+  check('H11 the removed agent is gone', gone.status === 404, `got ${gone.status}`);
+  const chainAfter = await api('GET', '/api/audit');
+  const removal = (chainAfter.body?.entries ?? []).find((e) => e.action === 'agent.delete' && e.detail?.agentId === leafId);
+  check('H11 the removal is in the audit chain', !!removal, JSON.stringify(removal ?? null).slice(0, 200));
+
+  const withPermit = await api('POST', '/api/agents', { name: 'evidenced-probe', kind: 'remote' });
+  const evidencedId = withPermit.body?.id;
+  await api('POST', '/api/permits', {
+    agentId: evidencedId, aimSlot: 0, endpoint: '/x', scope: ['read'], expiryAt: expiry, spendCap: 0,
+  });
+  const refused = await api('DELETE', `/api/agents/${evidencedId}`);
+  check('H11 an agent that has evidence is NOT removed', refused.status === 409,
+    `got ${refused.status} ${refused.text.slice(0, 160)}`);
+  const stillThere = await api('GET', `/api/agents/${evidencedId}`);
+  check('H11 the agent with evidence is still there', stillThere.status === 200, `got ${stillThere.status}`);
+} finally {
+  svc.kill();
+  node.close();
+  other.close();
+}
+
+console.log(`\nAPI-hardening probe: ${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);

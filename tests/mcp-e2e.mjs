@@ -242,6 +242,17 @@ async function main() {
     !checked.isError && /PERMITTED/.test(checked.text) && !/NOT PERMITTED/.test(checked.text),
     (checked.text.match(/Permit \S+: [A-Z ]+ - reason \S+/) || [''])[0]);
 
+  // THE OPERATOR DECLARES THE NODE THIS INSTANCE MAY CALL.
+  //
+  // A private or local address is only callable once the operator has
+  // declared it, so a caller cannot point a call at some other internal
+  // service this machine happens to be able to reach.
+  await fetch(`${API_BASE}/api/deployment`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${BOOTSTRAP_KEY}` },
+    body: JSON.stringify({ mode: 'buyer', nodeUrl: node.url }),
+  });
+
   // THE CORE CALL: the node is called THROUGH the permit, and the outcome is
   // attested by construction.
   const called = await call('attestor_call_aim', {

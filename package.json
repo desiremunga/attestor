@@ -12,7 +12,7 @@
     "test:routes": "node tests/routes.mjs",
     "test:nodeurl": "node tests/node-url.mjs",
     "test:spendcap": "node tests/spend-cap.mjs",
-    "test:all": "node tests/run.mjs && node tests/mcp-e2e.mjs && node tests/routes.mjs && node tests/node-url.mjs && node tests/spend-cap.mjs",
+    "test:all": "npm run test:routes && npm run test:nodeurl && npm run test:spendcap && npm run test:api-hardening && npm run test:mcp && npm run test",
     "install-addon": "node addon/scripts/install-addon.js",
     "register-mcp": "node addon/mcp/setup.js",
     "reload-addon": "node scripts/reload-addon.mjs",
@@ -23,7 +23,8 @@
     "service:status": "node scripts/service-control.js status",
     "service:stop": "node scripts/service-control.js stop",
     "service:start": "node scripts/service-control.js start",
-    "service:restart": "node scripts/service-control.js restart"
+    "service:restart": "node scripts/service-control.js restart",
+    "test:api-hardening": "node tests/api-hardening.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

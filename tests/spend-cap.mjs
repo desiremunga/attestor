@@ -103,6 +103,11 @@ try {
   const agentId = agent.body.id;
   const expiry = new Date(Date.now() + 3600_000).toISOString();
 
+  // THE OPERATOR DECLARES THE NODE. A private address is only callable once
+  // the operator has declared it, so a caller cannot point a call at some
+  // other internal service this machine can reach.
+  await api('POST', '/api/deployment', { mode: 'buyer', nodeUrl: `http://127.0.0.1:${NODE_PORT}` });
+
   // The node licence + slot + endpoint the declaration is for.
   const LIC = 'LIC-NODE';
   const decl = await api('GET', '/api/prices/declared');
@@ -164,7 +169,7 @@ try {
 
   // ---- C3: a node that charges more than declared is recorded AND flagged
   const p3 = await api('POST', '/api/permits', {
-    agentId, aimSlot: slot, endpoint, scope: ['write'], expiryAt: expiry, spendCap: 5,
+    agentId, aimSlot: slot, endpoint: '/over', scope: ['write'], expiryAt: expiry, spendCap: 5,
   });
   // The operator declared 1; the node charges 7. The cap of 5 is enough to
   // authorise the DECLARED price, so the call goes out - and then the node

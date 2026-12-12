@@ -404,6 +404,31 @@ export function createAgent({ name, kind = 'local', publicKey = null }) {
   return getAgent(id);
 }
 
+/*
+ * REMOVING AN AGENT IS EXPLICIT, AND ONLY WHEN NOTHING REFERENCES IT.
+ *
+ * Evidence is never deleted: a permit with evidence is revoked, not
+ * removed, and an outcome is never touched. But an agent with no permit and
+ * no outcome is a LEAF - it is not evidence about anything - and leaving
+ * test agents behind in a live database is untidy.
+ *
+ * So the removal is explicit, it refuses to touch an agent that anything
+ * references, and it writes its own audit entry. The precondition is
+ * CHECKED, not assumed: there is no cascade here.
+ */
+export function deleteAgent(id) {
+  const agent = getAgent(id);
+  if (!agent) return { removed: false, reason: 'not_found', agent: null };
+  const permitCount = db.prepare('SELECT COUNT(*) AS c FROM permits WHERE agent_id = ?').get(id)?.c ?? 0;
+  const outcomeCount = db.prepare('SELECT COUNT(*) AS c FROM outcomes WHERE agent_id = ?').get(id)?.c ?? 0;
+  if (permitCount > 0 || outcomeCount > 0) {
+    return { removed: false, reason: 'has_evidence', agent, permitCount, outcomeCount };
+  }
+  db.prepare('DELETE FROM agents WHERE id = ?').run(id);
+  audit('agent.delete', 'attestor', { agentId: id, name: agent.name, kind: agent.kind });
+  return { removed: true, reason: 'deleted', agent };
+}
+
 export function getAgent(id) {
   const row = db.prepare('SELECT * FROM agents WHERE id = ?').get(id);
   if (!row) return null;
@@ -533,7 +558,7 @@ export function revokePermit(id) {
  * The order matters: a revoked permit is reported as revoked even if it has
  * also expired, because "revoked" is the stronger statement.
  */
-export function checkPermit(id, { method = 'GET', amount = 0 } = {}) {
+export function checkPermit(id, { method = 'GET', amount = 0, aimSlot = null, endpoint = null } = {}) {
   const permit = getPermit(id);
   if (!permit) {
     return { permitted: false, reason: 'not_found', permit: null, spent: 0, remaining: null };
@@ -544,6 +569,33 @@ export function checkPermit(id, { method = 'GET', amount = 0 } = {}) {
   const agent = getAgent(permit.agentId);
   if (agent && agent.status !== 'active') {
     return { permitted: false, reason: 'agent_inactive', permit, spent: permit.spent, remaining: remainingOf(permit) };
+  }
+  // A PERMIT IS GRANTED FOR ONE SLOT AND ONE ENDPOINT.
+  //
+  // The check used to look only at status, expiry, cap and scope, so a
+  // permit issued for a cheap endpoint could be spent on an expensive one -
+  // the cap would be tested against the new endpoint's declared price, but
+  // the AUTHORISATION had been granted for something else entirely. The
+  // grant is now bound to the slot and endpoint it was issued for.
+  if (aimSlot !== null && aimSlot !== undefined
+      && permit.aimSlot !== null && permit.aimSlot !== undefined
+      && Number(permit.aimSlot) !== Number(aimSlot)) {
+    return {
+      permitted: false,
+      reason: 'slot_mismatch',
+      permit,
+      spent: permit.spent,
+      remaining: remainingOf(permit),
+    };
+  }
+  if (endpoint !== null && endpoint !== undefined && permit.endpoint && permit.endpoint !== endpoint) {
+    return {
+      permitted: false,
+      reason: 'endpoint_mismatch',
+      permit,
+      spent: permit.spent,
+      remaining: remainingOf(permit),
+    };
   }
   if (Date.parse(permit.expiryAt) <= Date.now()) {
     return { permitted: false, reason: 'expired', permit, spent: permit.spent, remaining: remainingOf(permit) };
