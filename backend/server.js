@@ -574,7 +574,17 @@ app.post('/api/deployment', requireKey, wrap(async (req, res) => {
   if (!DEPLOYMENT_MODES.includes(mode)) {
     throw bad(`mode must be one of: ${DEPLOYMENT_MODES.join(', ')}.`);
   }
-  const nodeLicence = req.body?.nodeLicence ?? null;
+  // The licence is an operator-declared string that is stored, signed into
+  // every receipt and shown to the operator. It was previously accepted with
+  // no type check and no length bound at all.
+  let nodeLicence = null;
+  if (req.body?.nodeLicence !== null && req.body?.nodeLicence !== undefined) {
+    if (typeof req.body.nodeLicence !== 'string') throw bad('nodeLicence must be a string.');
+    const trimmedLicence = req.body.nodeLicence.trim();
+    if (!trimmedLicence) throw bad('nodeLicence must not be empty.');
+    if (trimmedLicence.length > 120) throw bad('nodeLicence must be at most 120 characters.');
+    nodeLicence = trimmedLicence;
+  }
   const nodeUrl = req.body?.nodeUrl ?? null;
   if (mode === 'node' && !nodeLicence) {
     throw bad('A node-side witness must declare the nodeLicence it witnesses. A node-side receipt that does not say which node it came from is not evidence about any node in particular.');
@@ -648,12 +658,26 @@ app.post('/api/permits', requireKey, wrap(async (req, res) => {
   if (!getAgent(agentId)) throw bad(`No agent "${agentId}".`, 'NOT_FOUND', 404);
   const aimSlot = num(req.body?.aimSlot, 'aimSlot', { integer: true, min: 0 });
   const endpoint = str(req.body?.endpoint, 'endpoint', { max: 200 });
-  const scope = Array.isArray(req.body?.scope) ? req.body.scope.filter((s) => typeof s === 'string') : ['read'];
+  // The scope is a list of capabilities: either verbs ('read', 'write') or
+  // action names ('predict', 'call'). The entries are therefore not
+  // restricted to a fixed vocabulary, but they are BOUNDED - a scope is
+  // stored, hashed into the permit and shown to the operator, so an
+  // unbounded list is a storage and display problem as well as a
+  // capability one.
+  let scope = ['read'];
+  if (Array.isArray(req.body?.scope)) {
+    const entries = req.body.scope.filter((s) => typeof s === 'string');
+    if (entries.length > 32) throw bad('scope must have at most 32 entries.');
+    for (const entry of entries) {
+      if (entry.length > 64) throw bad('each scope entry must be at most 64 characters.');
+    }
+    scope = entries;
+  }
   const expiryAt = str(req.body?.expiryAt, 'expiryAt', { max: 60 });
   if (Number.isNaN(Date.parse(expiryAt))) throw bad('expiryAt must be an ISO date.');
   const spendCap = num(req.body?.spendCap ?? 0, 'spendCap', { min: 0 });
-  const currency = req.body?.currency ?? 'USDC';
-  const note = req.body?.note ?? null;
+  const currency = req.body?.currency == null ? 'USDC' : str(req.body.currency, 'currency', { max: 16 });
+  const note = req.body?.note == null ? null : str(req.body.note, 'note', { max: 500 });
   res.status(201).json(createPermit({ agentId, aimSlot, endpoint, scope, expiryAt, spendCap, currency, note }));
 }));
 

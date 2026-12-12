@@ -305,6 +305,47 @@ try {
   check('the refusal explains why a node licence is required',
     /nodeLicence/i.test(depNoLicence.body?.error ?? ''), JSON.stringify(depNoLicence.body));
 
+  // The declared licence and URL are stored, signed into every receipt and
+  // shown to the operator. They were accepted with no type check and no
+  // length bound at all, which made them a free-text field for anything
+  // that could reach the renderer.
+  const depLicenceType = await api('/api/deployment', { method: 'POST', body: { mode: 'node', nodeLicence: 12345 }, key: KEY });
+  check('a non-string node licence is refused', depLicenceType.status === 400, `got ${depLicenceType.status}`);
+  const depLicenceLong = await api('/api/deployment', {
+    method: 'POST', body: { mode: 'node', nodeLicence: 'L'.repeat(500) }, key: KEY,
+  });
+  check('an unbounded node licence is refused', depLicenceLong.status === 400, `got ${depLicenceLong.status}`);
+  const depLicenceEmpty = await api('/api/deployment', { method: 'POST', body: { mode: 'node', nodeLicence: '   ' }, key: KEY });
+  check('a blank node licence is refused', depLicenceEmpty.status === 400, `got ${depLicenceEmpty.status}`);
+
+  // The permit scope may name verbs OR action capabilities, so the entries
+  // are not restricted to a vocabulary - but they are bounded, because the
+  // scope is stored, hashed and shown.
+  const scopeTooMany = await api('/api/permits', {
+    method: 'POST',
+    body: { agentId, aimSlot: 0, endpoint: '/x', scope: Array.from({ length: 40 }, (_, i) => `cap${i}`), expiryAt: expiry },
+    key: KEY,
+  });
+  check('an unbounded scope list is refused', scopeTooMany.status === 400, `got ${scopeTooMany.status}`);
+  const scopeTooLong = await api('/api/permits', {
+    method: 'POST',
+    body: { agentId, aimSlot: 0, endpoint: '/x', scope: ['x'.repeat(200)], expiryAt: expiry },
+    key: KEY,
+  });
+  check('an unbounded scope entry is refused', scopeTooLong.status === 400, `got ${scopeTooLong.status}`);
+  const noteTooLong = await api('/api/permits', {
+    method: 'POST',
+    body: { agentId, aimSlot: 0, endpoint: '/x', expiryAt: expiry, note: 'n'.repeat(2000) },
+    key: KEY,
+  });
+  check('an unbounded permit note is refused', noteTooLong.status === 400, `got ${noteTooLong.status}`);
+  const currencyTooLong = await api('/api/permits', {
+    method: 'POST',
+    body: { agentId, aimSlot: 0, endpoint: '/x', expiryAt: expiry, currency: 'C'.repeat(200) },
+    key: KEY,
+  });
+  check('an unbounded currency is refused', currencyTooLong.status === 400, `got ${currencyTooLong.status}`);
+
   // The buyer-side receipt already recorded above must carry the buyer role.
   const buyerOutcome = await api(`/api/outcomes/${outcomeId}`);
   check('a receipt records the witness role', buyerOutcome.body?.witness?.mode === 'buyer',

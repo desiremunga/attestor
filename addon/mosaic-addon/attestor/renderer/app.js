@@ -574,18 +574,21 @@
     var scope = Array.isArray(p.scope) ? p.scope.join(', ') : (p.scope || '-');
     var cap = Number(p.spendCap) > 0 ? money(p.spendCap, p.currency) : 'unlimited';
     var rows = [
-      ['Permit id', p.id],
-      ['Agent', agentName(p.agentId) + ' (' + (p.agentId || '-') + ')'],
-      ['AIM slot', String(p.aimSlot)],
-      ['Endpoint', p.endpoint],
-      ['Scope', scope],
-      ['Expires', shortTime(p.expiryAt)],
-      ['Spend cap', cap],
+      ['Permit id', esc(p.id)],
+      ['Agent', esc(agentName(p.agentId) + ' (' + (p.agentId || '-') + ')')],
+      ['AIM slot', esc(String(p.aimSlot))],
+      ['Endpoint', esc(p.endpoint)],
+      ['Scope', esc(scope)],
+      ['Expires', esc(shortTime(p.expiryAt))],
+      ['Spend cap', esc(cap)],
       ['Status', pill(p.status || 'unknown')],
-      ['Permit hash', shortHash(p.permitHash)],
-      ['Issued', shortTime(p.issuedAt)]
+      ['Permit hash', esc(shortHash(p.permitHash))],
+      ['Issued', esc(shortTime(p.issuedAt))]
     ];
-    if (p.revokedAt) rows.push(['Revoked', shortTime(p.revokedAt)]);
+    if (p.revokedAt) rows.push(['Revoked', esc(shortTime(p.revokedAt))]);
+    // The value column is HTML, so every plain-text value above is escaped
+    // where it is built. Only pill() puts markup in a value, and pill()
+    // escapes what it is given.
     $('permit-detail').innerHTML = rows.map(function (r) {
       return '<div class="row"><span class="k">' + esc(r[0]) + '</span><span class="v">' + r[1] + '</span></div>';
     }).join('');
@@ -657,22 +660,22 @@
 
     var rows = [
       ['Role', pill(d.mode || 'buyer')],
-      ['Declared', d.declared ? 'yes, at ' + shortTime(d.declaredAt) : 'no - defaulting to buyer'],
-      ['Node licence', d.nodeLicence || '-'],
-      ['Node URL', d.nodeUrl || '-'],
+      ['Declared', d.declared ? esc('yes, at ' + shortTime(d.declaredAt)) : 'no - defaulting to buyer'],
+      ['Node licence', esc(d.nodeLicence || '-')],
+      ['Node URL', esc(d.nodeUrl || '-')],
       ['Evidence kind', isNode
         ? 'the node\'s evidence of what it executed'
         : 'the buyer\'s evidence of what the node returned']
     ];
     if (isNode) {
-      rows.push(['Node status', d.licenceMatches === false
+      rows.push(['Node status', esc(d.licenceMatches === false
         ? 'MISMATCH - the node that answered is not the declared node'
         : (node.reachable
           ? 'live - answered /info in ' + (node.latencyMs || 0) + ' ms'
-          : (node.configured ? 'not responding' : 'no node URL declared'))]);
+          : (node.configured ? 'not responding' : 'no node URL declared')))]);
       if (node.info && node.info.licence) {
-        rows.push(['Node reports', 'licence ' + node.info.licence
-          + (d.licenceMatches === false ? ' - NOT the licence this instance declares' : '')]);
+        rows.push(['Node reports', esc('licence ' + node.info.licence
+          + (d.licenceMatches === false ? ' - NOT the licence this instance declares' : ''))]);
       }
     }
     var detail = rows.map(function (r) {
