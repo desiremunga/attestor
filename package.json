@@ -24,6 +24,7 @@
     "service:stop": "node scripts/service-control.js stop",
     "service:start": "node scripts/service-control.js start",
     "service:restart": "node scripts/service-control.js restart",
+    "doctor": "node scripts/doctor.mjs",
     "test:api-hardening": "node tests/api-hardening.mjs"
   },
   "dependencies": {

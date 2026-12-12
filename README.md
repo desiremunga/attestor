@@ -215,11 +215,43 @@ npm run install-service    # Windows scheduled task "Attestor API", runs at logo
 npm run install-addon      # into Mosaic's addon-state.json
 npm run register-mcp       # into Mosaic's mcp-plugins.json
 npm run vault:seed         # the "Attestor" Vault box, for the agent
+
+npm run doctor             # prove the whole install is good
 ```
+
+`npm run doctor` is the single command that tells you whether the install
+actually works. It checks the service, the audit chain and its external
+anchor, that nothing holds a money-moving capability, the MCP registration
+and the tools it names, the add-on, the live renderer (credential present,
+no panel error), and the Vault box. It exits non-zero if any check fails.
+
+```
+[  ok  ] the service answers - http://127.0.0.1:8850 - attestor 0.1.0
+[  ok  ] the audit chain is intact - 82 entries, no break
+[  ok  ] the service moves no money - moneyMoved=false
+[  ok  ] the MCP server exposes every tool - 16 live tools
+[  ok  ] the Vault box is seeded - box-1797026850691, 7 topics
+...
+All checks passed.
+```
+
+Run it after any install, after any service restart, and before believing
+that a change landed.
 
 The service listens on `http://127.0.0.1:8850` and **refuses to serve
 anything but loopback**. It runs detached through a hidden `wscript.exe`
 host, so it survives the shell closing.
+
+### What the install needs
+
+| Requirement | Why | If it is missing |
+|---|---|---|
+| Node.js 20+ | the service, the MCP server and the tests | `npm install` fails |
+| Windows | the service is a logon scheduled task launched through `wscript.exe` | the service install fails; the API and tests still run on any platform |
+| Mosaic Companion, run at least once | the add-on and MCP are registered into its profile | `install-addon` stops with "is Mosaic installed and has it run once?" |
+
+The Windows service is the only Windows-only part. The API, the MCP server
+and the whole test suite run anywhere Node does.
 
 `npm run vault:seed` writes through Mosaic's preload bridge over CDP when
 Mosaic is running, and writes the vault files directly when it is not. It
