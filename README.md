@@ -219,6 +219,23 @@ npm run vault:seed         # the "Attestor" Vault box, for the agent
 npm run doctor             # prove the whole install is good
 ```
 
+**One service per machine.** The scheduled task name (`Attestor API`) and
+the port (`8850`) are machine-wide resources, and there is one of each by
+design. So a second checkout of this repository is not a second
+installation — it is an attempt to take over the first one, and the
+failure mode is quiet: the live instance is replaced by a build with an
+empty database that reports success. The installer therefore **refuses** to
+take over an install that is not its own, and says who owns it:
+
+```
+[attestor-service] REFUSING to take over another installation.
+[attestor-service]   the scheduled task 'Attestor API' belongs to: C:\...\clean6\attestor
+```
+
+If the takeover is what you meant, say so explicitly with `--takeover`. To
+run a second copy beside the first, give it another port:
+`ATTESTOR_PORT=8860 node scripts/install-service.js`.
+
 `npm run doctor` is the single command that tells you whether the install
 actually works. It checks the service, the audit chain and its external
 anchor, that nothing holds a money-moving capability, the MCP registration

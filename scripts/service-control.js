@@ -25,8 +25,8 @@
 //   node scripts/service-control.js start
 //   node scripts/service-control.js restart
 import { spawnSync } from 'node:child_process';
+import { foreignOwner, TASK_NAME } from './service-identity.js';
 
-const TASK_NAME = 'Attestor API';
 const PORT = Number(process.env.ATTESTOR_PORT || 8850);
 const BASE = `http://127.0.0.1:${PORT}`;
 
@@ -76,6 +76,16 @@ async function waitUp(tries = 24) {
 }
 
 function stop() {
+  // Refuse to stop ANOTHER installation's service.
+  //
+  // Stopping is by PORT, so without this guard a control script run from a
+  // different checkout kills the live instance and leaves the operator with
+  // nothing running at all.
+  const foreign = foreignOwner(PORT);
+  if (foreign) {
+    console.error(`[attestor-service] REFUSING to stop ${foreign.what} - it belongs to another installation: ${foreign.root}`);
+    process.exit(1);
+  }
   const pid = listenerPid();
   if (pid) {
     ps(`Stop-Process -Id ${pid} -Force -ErrorAction SilentlyContinue`);

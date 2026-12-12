@@ -22,10 +22,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, writeFileSync, readFileSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-
-const HERE = dirname(fileURLToPath(import.meta.url));
-const ROOT = join(HERE, '..');
-const TASK_NAME = 'Attestor API';
+import { foreignOwner, ROOT, TASK_NAME } from './service-identity.js';
 // The launcher is GENERATED, not tracked. The tracked file is a template
 // with placeholders, and the generated file embeds this machine's paths -
 // so keeping them as two files means a git checkout can never restore a
@@ -33,6 +30,35 @@ const TASK_NAME = 'Attestor API';
 const VBS_TEMPLATE = join(ROOT, 'scripts', 'attestor-service.vbs.template');
 const VBS = join(ROOT, 'scripts', 'attestor-service.vbs');
 const PORT = Number(process.env.ATTESTOR_PORT || 8850);
+
+// THE TAKEOVER GUARD.
+//
+// The scheduled task name and the port are machine-wide resources, and
+// there is one of each per machine BY DESIGN. So a second checkout of this
+// repository is not a second installation - it is an attempt to take over
+// the first one.
+//
+// Without a guard, running the installer from a clean clone re-registers
+// the task to point at the clone and stops whatever was listening on the
+// port: the live instance is replaced by a build with an EMPTY database,
+// and it reports success. The operator is left looking at a service that
+// came up fine and holds none of the evidence.
+//
+// So the installer asks who owns the task and the port, and REFUSES when
+// the answer is another installation. `--takeover` is the operator saying
+// in as many words that this is what they meant.
+if (!process.argv.includes('--takeover')) {
+  const foreign = foreignOwner(PORT);
+  if (foreign) {
+    console.error('[attestor-service] REFUSING to take over another installation.');
+    console.error(`[attestor-service]   ${foreign.what} belongs to: ${foreign.root}`);
+    console.error(`[attestor-service]   this installation is:      ${ROOT}`);
+    console.error('[attestor-service] One Attestor service runs per machine (the task name and the port are machine-wide).');
+    console.error('[attestor-service] If you meant to replace that installation, run this again with --takeover.');
+    console.error('[attestor-service] To run a second copy beside it, give it another port: ATTESTOR_PORT=8860 node scripts/install-service.js');
+    process.exit(1);
+  }
+}
 
 function ps(script) {
   const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {

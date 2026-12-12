@@ -1,0 +1,21 @@
+# Generated video artefacts.
+#
+# Everything here is reproducible from the scripts alongside it:
+#   narration/   -> edge-tts audio + subtitles
+#   script.py    -> Manim scene renders
+#   build.py     -> the stitched, subtitled final.mp4
+#
+# The rendered media, the narration audio and the finished video are large
+# binaries; they are build output, not source, and do not belong in history.
+media/
+media_check/
+_build/
+_frames/
+__pycache__/
+*.pyc
+audio/*.mp3
+audio/*.srt
+audio/durations.json
+final.mp4
+final-*.mp4
+final*.mp4.quality
