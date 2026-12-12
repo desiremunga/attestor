@@ -22,7 +22,20 @@ npm-debug.log*
 # scripts/install-service.js, and it embeds this machine's install path.
 scripts/attestor-service.vbs
 
-# video-problem/ was an abandoned 13-scene draft of the explainer: it has no
-# script.py and it never produced a final.mp4, so it is a scratch copy, not a
-# deliverable. The finished video pipeline is video/.
-video-problem/
+# video-problem/ is the second explainer cut: the problem-first film that
+# answers "what is broken about AI agent transactions, and what does
+# Attestor do about it?". Its source is tracked; only the build output is
+# ignored, exactly as for video/ above.
+video-problem/media/
+video-problem/media_check/
+video-problem/_build/
+video-problem/_frames/
+video-problem/_creditframes/
+video-problem/__pycache__/
+video-problem/*.pyc
+video-problem/audio/*.mp3
+video-problem/audio/*.srt
+video-problem/audio/durations.json
+video-problem/final.mp4
+video-problem/final-*.mp4
+video-problem/final*.mp4.quality

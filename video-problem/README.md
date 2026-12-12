@@ -1,0 +1,122 @@
+# Attestor explainer - second cut: the problem with AI agent transactions
+
+A 3 minute 59 second animated explainer that answers the question a
+client asks first: **what is broken about AI agent transactions today,
+and what does Attestor do about it?**
+
+It is a different film from `../video/`. That one answers "what is
+Attestor?". This one leads with the problem and then shows the solution,
+so the first six scenes are the problem and the last seven are the
+control, the evidence, and the honest limits.
+
+```
+final-1080p30.mp4     the deliverable (1920x1080, burned-in subtitles)
+```
+
+The closing scene ends on a written credit: **By Desire Munga**.
+
+## How it is built
+
+Same pipeline as `../video/`, unchanged in shape:
+
+1. `narration/narration_copy.py` holds the copy, one entry per scene.
+2. `narration/generate.py` turns it into one MP3 and one SRT per scene
+   using Edge TTS, and writes the measured durations to
+   `audio/durations.json`.
+3. `script.py` renders the visuals. Each scene reads its own measured
+   duration and pads itself to that length, so the words and the
+   animations are locked together rather than aligned by hand.
+4. `build.py` stitches the thirteen rendered scenes, mixes the narration
+   onto the video timeline and burns the subtitles in.
+5. `verify.py` checks the result without needing to watch it.
+6. `_credit_probe.py` proves the closing credit is actually on screen in
+   the delivered file.
+
+## Running it
+
+```bash
+python -m venv .venv && .venv/Scripts/pip install manim edge-tts pillow numpy
+.venv/Scripts/python narration/generate.py
+.venv/Scripts/python -m manim -r 1920,1080 --fps 30 --media_dir ./media script.py \
+    S01 S02 S03 S04 S05 S06 S07 S08 S09 S10 S11 S12 S13
+.venv/Scripts/python build.py 1080p30
+.venv/Scripts/python verify.py final-1080p30.mp4
+.venv/Scripts/python _credit_probe.py
+```
+
+## Scene map
+
+| Scene | Subject |
+|-------|---------|
+| 01 | Agents now transact on their own, and almost none of it is provable |
+| 02 | The credential: one key, no cap, no scope, no expiry, no revocation |
+| 03 | The receipt is an invoice, not evidence |
+| 04 | x402, AP2 and MCP bind the payment; none of them binds the delivery |
+| 05 | Tracing logs live in the vendor's store, not yours |
+| 06 | DORA, GDPR 22, HIPAA and the OMB memoranda are already in force |
+| 07 | Attestor inverts the model: two witnesses, two keys, no central box |
+| 08 | Control at the access point: scoped, expiring, revocable, spend-capped permits |
+| 09 | Ed25519 receipts in a hash-linked chain with an anchored head |
+| 10 | Price reconciliation, and no money movement |
+| 11 | What exists today: 17 agent tools, 308 automated checks |
+| 12 | Three claims we will not make |
+| 13 | Close, and the credit |
+
+## Accuracy
+
+Every number was checked against the repo on 2026-12-12:
+
+- **17 MCP tools**, nine read-only and eight requiring a key. The set is
+  asserted by `addon/mcp/setup.js` and `tests/mcp-e2e.mjs`.
+- **308 automated checks** across six suites: 159 integration and
+  security, 58 MCP end-to-end, 51 API hardening, 14 route sweep, 12
+  node-URL, 14 spend-cap.
+- x402 signs a receipt on every 200, but that receipt carries no amount
+  and no hash of the delivered content (`docs/MARKET-LANDSCAPE.md` 1.1).
+- AP2 evidences authorised intent and the transaction, not delivery
+  (`docs/MARKET-LANDSCAPE.md` 1.2).
+- The MCP 2026-07-28 specification has no payment, budget, settlement or
+  reconciliation semantics (`docs/MARKET-LANDSCAPE.md` 1.5).
+- DORA has been binding since 17 January 2025 and has no AI carve-out
+  (`docs/BUSINESS-BRIEF.md` 8.1).
+
+Three claims are deliberately **not** made anywhere in the film:
+
+- that the signed witness role proves node identity - it proves the
+  declaration;
+- that Phase 1 disclosure is zero-knowledge - it reports `zk: false`;
+- that Attestor makes you compliant - it produces the evidence.
+
+## Things that will bite you
+
+These are inherited from `../video/README.md` and all of them bit during
+this build:
+
+- **`FadeIn(tuple)` raises `TypeError: Animation only works on Mobjects`.**
+  Wrap the tuple in a `VGroup` first.
+- **A scene can render a fraction of a frame short.** Manim quantises
+  waits to whole frames, so a wait landing exactly on the target can
+  come up short and fail the builder's duration floor. `script.py` waits
+  `PAD_EPSILON` past the target; the surplus is silent tail.
+- **Do not use the `subtitles` filter at 1080p.** It converts the SRT to
+  ASS with the ASS default `PlayRes` of 384x288 and libass then scales
+  the script by 5x. `build.py` writes the ASS itself with the real
+  `PlayResX`/`PlayResY`.
+- **`volumedetect` reports at INFO level.** With `-v error` the capture
+  comes back empty and the audio checks silently never run.
+- **A difference-from-background test cannot separate text from the
+  backdrop grid.** The grid differs from the background by more than a
+  useful threshold, so `_credit_probe.py` discriminates on brightness
+  instead.
+
+## Verification
+
+The delivered file was checked by:
+
+- `verify.py` - all checks pass at 1920x1080: duration 239.4s against a
+  236s target, no ink touching the frame edge, no blank frames, 53
+  subtitle cues all inside the video, audio mean -24.7 dB and max
+  -6.1 dB, ASS playres matching the frame.
+- `_credit_probe.py` - the closing credit measures 699px wide against a
+  700px expectation, centred at x=959.5, at y=648. It is on screen.
+- `node tests/run.mjs` and the five sibling suites - 308 passed, 0 failed.
