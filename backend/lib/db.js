@@ -584,8 +584,25 @@ function remainingOf(permit) {
 }
 
 export function addSpend(permitId, amount) {
-  if (!amount) return;
+  if (!amount) return null;
   db.prepare('UPDATE permits SET spent = spent + ? WHERE id = ?').run(amount, permitId);
+  // The running total moved, so the chain has to say so.
+  //
+  // The spend counter is a denormalised cache of what the chain already
+  // implies, so without an entry here an auditor could not tell a legitimate
+  // increment from an out-of-band edit that lowered the counter to make room
+  // under the cap. The entry carries the cumulative spend AFTER this call,
+  // which is what makes such an edit detectable.
+  const row = db.prepare('SELECT spent, spend_cap, currency FROM permits WHERE id = ?').get(permitId);
+  if (!row) return null;
+  audit('permit.spend', 'attestor', {
+    permitId,
+    amount: Number(amount),
+    spendAfter: Number(row.spent),
+    spendCap: Number(row.spend_cap),
+    currency: row.currency ?? null,
+  });
+  return Number(row.spent);
 }
 
 // ---------------------------------------------------------------------------

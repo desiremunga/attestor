@@ -467,6 +467,19 @@ try {
     plugCall.body?.outcome?.witness?.nodeLicence === 'PLUG-LIC',
     JSON.stringify(plugCall.body?.outcome?.witness));
 
+  // The spend counter moved, so the chain has to say so. Without an entry
+  // an auditor could not tell a legitimate increment from an out-of-band
+  // edit that lowered the counter to make room under the cap.
+  const spendAudit = await api('/api/audit?limit=200');
+  const spendEntry = (spendAudit.body?.entries ?? []).find(
+    (e) => e.action === 'permit.spend' && e.detail?.permitId === plugPermitId);
+  check('the spend increment is in the audit chain', !!spendEntry,
+    `actions seen: ${[...new Set((spendAudit.body?.entries ?? []).map((e) => e.action))].join(', ')}`);
+  check('the audit entry carries the cumulative spend after the call',
+    spendEntry?.detail?.spendAfter === 0.25, JSON.stringify(spendEntry?.detail));
+  check('the audit entry carries the cap it was measured against',
+    spendEntry?.detail?.spendCap === 10, JSON.stringify(spendEntry?.detail));
+
   // A node that is not up is a CONFIGURATION that is still correct. It must
   // not be reported as a failure, because the node may simply not have
   // started yet - and nothing is rebuilt when it does.
