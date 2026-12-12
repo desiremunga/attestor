@@ -26,6 +26,11 @@ import { fileURLToPath } from 'node:url';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..');
 const TASK_NAME = 'Attestor API';
+// The launcher is GENERATED, not tracked. The tracked file is a template
+// with placeholders, and the generated file embeds this machine's paths -
+// so keeping them as two files means a git checkout can never restore a
+// launcher pointing at somebody else's disk.
+const VBS_TEMPLATE = join(ROOT, 'scripts', 'attestor-service.vbs.template');
 const VBS = join(ROOT, 'scripts', 'attestor-service.vbs');
 const PORT = Number(process.env.ATTESTOR_PORT || 8850);
 
@@ -42,8 +47,8 @@ if (process.argv.includes('--uninstall')) {
   process.exit(0);
 }
 
-if (!existsSync(VBS)) {
-  console.error(`[attestor-service] launcher missing: ${VBS}`);
+if (!existsSync(VBS_TEMPLATE)) {
+  console.error(`[attestor-service] launcher template missing: ${VBS_TEMPLATE}`);
   process.exit(1);
 }
 mkdirSync(join(ROOT, 'data'), { recursive: true });
@@ -63,12 +68,20 @@ mkdirSync(join(ROOT, 'data'), { recursive: true });
 //                               may be a different install)
 //   - the port               -> PORT
 const NODE_EXE = process.execPath;
-const vbsText = readFileSync(VBS, 'utf8');
-const stamped = vbsText
+const templateText = readFileSync(VBS_TEMPLATE, 'utf8');
+const stamped = templateText
   .replace(/@@ROOT@@/g, ROOT)
   .replace(/@@NODE_EXE@@/g, NODE_EXE)
   .replace(/@@PORT@@/g, String(PORT));
-if (stamped !== vbsText) {
+const leftovers = stamped.match(/@@[A-Z_]+@@/g);
+if (leftovers) {
+  // An unsubstituted placeholder means the launcher would launch a path
+  // that does not exist, and the task would fail with no message.
+  console.error(`[attestor-service] launcher template has unknown placeholders: ${leftovers.join(', ')}`);
+  process.exit(1);
+}
+const previous = existsSync(VBS) ? readFileSync(VBS, 'utf8') : null;
+if (previous !== stamped) {
   writeFileSync(VBS, stamped, 'utf8');
   console.log(`[attestor-service] launcher written for ${ROOT} on port ${PORT}`);
   console.log(`[attestor-service] launcher runs ${NODE_EXE}`);

@@ -17,3 +17,7 @@ node_modules/
 npm-debug.log*
 .DS_Store
 *.log
+
+# The service launcher is GENERATED from attestor-service.vbs.template by
+# scripts/install-service.js, and it embeds this machine's install path.
+scripts/attestor-service.vbs
