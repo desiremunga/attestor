@@ -641,11 +641,15 @@
         d.declared ? 'an operator declared this role' : 'no operator has declared it yet',
         d.declared ? PALETTE.ok : PALETTE.slate),
       isNode
-        ? kpi('Node', node.reachable ? 'LIVE' : (node.configured ? 'DOWN' : 'UNDECLARED'),
-          node.reachable
-            ? 'the declared node answered /info'
-            : (node.configured ? 'the declared node did not answer' : 'no node URL is declared'),
-          node.reachable ? PALETTE.ok : (node.configured ? PALETTE.bad : PALETTE.slate))
+        ? kpi('Node', d.licenceMatches === false ? 'MISMATCH' : (node.reachable ? 'LIVE' : (node.configured ? 'DOWN' : 'UNDECLARED')),
+          d.licenceMatches === false
+            ? 'the node that answered reports a different licence'
+            : (node.reachable
+              ? 'the declared node answered /info'
+              : (node.configured ? 'the declared node did not answer' : 'no node URL is declared')),
+          d.licenceMatches === false
+            ? PALETTE.bad
+            : (node.reachable ? PALETTE.ok : (node.configured ? PALETTE.bad : PALETTE.slate)))
         : kpi('Proof scheme', p ? (p.zk ? 'ZK' : 'redaction') : 'unknown',
           p ? (p.zk ? 'zero-knowledge' : 'NOT zero-knowledge') : 'no scheme reported',
           p && p.zk ? PALETTE.ok : PALETTE.warn)
@@ -661,9 +665,15 @@
         : 'the buyer\'s evidence of what the node returned']
     ];
     if (isNode) {
-      rows.push(['Node status', node.reachable
-        ? 'live - answered /info in ' + (node.latencyMs || 0) + ' ms'
-        : (node.configured ? 'not responding' : 'no node URL declared')]);
+      rows.push(['Node status', d.licenceMatches === false
+        ? 'MISMATCH - the node that answered is not the declared node'
+        : (node.reachable
+          ? 'live - answered /info in ' + (node.latencyMs || 0) + ' ms'
+          : (node.configured ? 'not responding' : 'no node URL declared'))]);
+      if (node.info && node.info.licence) {
+        rows.push(['Node reports', 'licence ' + node.info.licence
+          + (d.licenceMatches === false ? ' - NOT the licence this instance declares' : '')]);
+      }
     }
     var detail = rows.map(function (r) {
       return '<div class="row"><span class="k">' + esc(r[0]) + '</span><span class="v">' + r[1] + '</span></div>';

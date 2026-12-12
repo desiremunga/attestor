@@ -340,8 +340,113 @@ app.get('/api/agents/:id', wrap(async (req, res) => {
 const NODE_PROBE_TTL_MS = 10_000;
 const nodeProbeCache = new Map();
 
+/*
+ * WHAT COUNTS AS A NODE URL?
+ *
+ * The declared node URL is the one place operator input is turned into an
+ * outbound request, so it is validated rather than assumed. It has to be a
+ * full http or https URL: file:, data: and friends are refused outright,
+ * because this service fetches a node over the network and nothing else.
+ * A URL carrying credentials is refused too - credentials in a URL end up in
+ * logs, and a node does not need them.
+ */
+function validateNodeUrl(raw) {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw !== 'string') throw bad('nodeUrl must be a string.');
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.length > 2048) throw bad('nodeUrl is too long to be a URL.');
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw bad('nodeUrl must be a full URL, for example http://127.0.0.1:9656.');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw bad(`nodeUrl must be an http or https URL. "${parsed.protocol}" is not something this service will fetch.`);
+  }
+  if (parsed.username || parsed.password) {
+    throw bad('nodeUrl must not carry a username or password.');
+  }
+  if (parsed.search || parsed.hash) {
+    throw bad('nodeUrl must be a plain base URL with no query string or fragment.');
+  }
+  return trimmed.replace(/\/+$/, '');
+}
+
+/*
+ * ONLY THE NODE'S IDENTITY IS PASSED ON.
+ *
+ * The probe fetches whatever the operator declared, so the response body
+ * cannot be handed back verbatim: that would turn an open report endpoint
+ * into a way of reading whatever service an operator pointed at. Only the
+ * fields that identify a node are kept, each capped in length, so the
+ * report says what the node is without carrying its whole response.
+ */
+const NODE_INFO_FIELDS = [
+  'licence', 'name', 'version', 'node', 'nodeId', 'slot', 'aimSlot', 'status', 'id', 'operator',
+];
+
+function pickNodeInfo(parsed) {
+  if (parsed === null || parsed === undefined) return null;
+  if (typeof parsed === 'string') return { raw: parsed.slice(0, 200) };
+  if (typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const out = {};
+  for (const field of NODE_INFO_FIELDS) {
+    const value = parsed[field];
+    if (value === undefined || value === null) continue;
+    if (typeof value === 'string') out[field] = value.slice(0, 200);
+    else if (typeof value === 'number' || typeof value === 'boolean') out[field] = value;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+/*
+ * A NODE THAT NEVER STOPS TALKING CANNOT FILL THE MEMORY.
+ *
+ * The probe reads the response body itself rather than asking fetch to
+ * buffer all of it, and stops at a fixed limit. A misconfigured or hostile
+ * endpoint that streams forever is cut off instead of growing the heap.
+ */
+const NODE_INFO_MAX_BYTES = 64 * 1024;
+
+async function readBounded(res, limit = NODE_INFO_MAX_BYTES) {
+  if (!res.body) return '';
+  const reader = res.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.length;
+      if (total > limit) {
+        chunks.push(value.slice(0, Math.max(0, limit - (total - value.length))));
+        await reader.cancel().catch(() => {});
+        break;
+      }
+      chunks.push(value);
+    }
+  } catch {
+    /* the stream broke; use whatever arrived */
+  }
+  return Buffer.concat(chunks.map((c) => Buffer.from(c))).toString('utf8');
+}
+
 async function probeNode(nodeUrl) {
-  const base = String(nodeUrl || '').replace(/\/+$/, '');
+  let base = '';
+  try {
+    base = validateNodeUrl(nodeUrl) || '';
+  } catch (err) {
+    return {
+      configured: true,
+      reachable: false,
+      status: 0,
+      error: err.message,
+      note: 'The declared node URL is not a URL this service will fetch, so the node cannot be probed. Re-declare it as a full http or https URL.',
+    };
+  }
   if (!base) {
     return {
       configured: false,
@@ -362,9 +467,9 @@ async function probeNode(nodeUrl) {
       headers: { Accept: 'application/json' },
       signal: AbortSignal.timeout(5000),
     });
-    const text = await res.text();
+    const text = await readBounded(res);
     let info = null;
-    try { info = text ? JSON.parse(text) : null; } catch { info = { raw: text.slice(0, 200) }; }
+    try { info = pickNodeInfo(text ? JSON.parse(text) : null); } catch { info = { raw: text.slice(0, 200) }; }
     value = {
       configured: true,
       reachable: res.ok,
@@ -397,9 +502,25 @@ async function probeNode(nodeUrl) {
  * installation works the moment the node starts. Nothing is rebuilt,
  * redeployed or re-declared at that point.
  */
-function deploymentReadiness(deployment, node) {
+/*
+ * DOES THE NODE THAT ANSWERED MATCH THE NODE THIS WITNESS DECLARES?
+ *
+ * A witness says which node it witnesses. If the node at the declared URL
+ * reports a different licence, then something else answered, and calling
+ * that "ready" would be a lie the operator cannot see. The comparison is
+ * reported rather than enforced, because a node may simply not publish a
+ * licence - in that case there is nothing to compare and no mismatch.
+ */
+function licenceAgreement(deployment, node) {
+  const declared = deployment?.nodeLicence ? String(deployment.nodeLicence) : null;
+  const observed = node?.info?.licence ? String(node.info.licence) : null;
+  if (!declared || !observed) return null;
+  return declared === observed;
+}
+
+function deploymentReadiness(deployment, node, licenceMatches = null) {
   if (deployment.mode !== 'node') return [];
-  return [
+  const notes = [
     deployment.nodeLicence
       ? 'The node licence this instance witnesses is declared.'
       : 'MISSING: declare the node licence this instance witnesses.',
@@ -410,21 +531,29 @@ function deploymentReadiness(deployment, node) {
       ? 'The declared node is live and answered /info.'
       : 'The declared node did not answer. The configuration is still correct - it will produce evidence once the node is up.',
   ];
+  if (licenceMatches === false) {
+    notes.push(
+      `MISMATCH: the node that answered reports licence "${node?.info?.licence}", but this instance declares it witnesses "${deployment.nodeLicence}". That is a different node, so this witness must not sign a receipt about it.`,
+    );
+  }
+  return notes;
 }
 
 function deploymentReport(deployment, node, extra = {}) {
   const isNode = deployment.mode === 'node';
+  const licenceMatches = licenceAgreement(deployment, node);
   return {
     ...deployment,
     ...extra,
     modes: DEPLOYMENT_MODES,
     node,
+    licenceMatches,
     meaning: isNode
       ? 'This instance is the node operator\'s own witness. Its receipts are the node\'s evidence of what it executed.'
       : 'This instance observes a node it calls. Its receipts are the buyer\'s evidence of what the node returned.',
     caveat: 'The role is the instance\'s own declaration. It is signed into every receipt, so it cannot be changed after the fact, but a verifier cannot independently prove the witness really is the node.',
-    ready: isNode ? !!(deployment.nodeLicence && node.reachable) : null,
-    readiness: deploymentReadiness(deployment, node),
+    ready: isNode ? !!(deployment.nodeLicence && node.reachable && licenceMatches !== false) : null,
+    readiness: deploymentReadiness(deployment, node, licenceMatches),
   };
 }
 
@@ -450,10 +579,11 @@ app.post('/api/deployment', requireKey, wrap(async (req, res) => {
   if (mode === 'node' && !nodeLicence) {
     throw bad('A node-side witness must declare the nodeLicence it witnesses. A node-side receipt that does not say which node it came from is not evidence about any node in particular.');
   }
-  if (mode === 'node' && nodeUrl !== null && typeof nodeUrl !== 'string') {
+  if (nodeUrl !== null && nodeUrl !== undefined && typeof nodeUrl !== 'string') {
     throw bad('nodeUrl must be a string.');
   }
-  const stored = setDeployment({ mode, nodeLicence, nodeUrl });
+  const safeNodeUrl = validateNodeUrl(nodeUrl);
+  const stored = setDeployment({ mode, nodeLicence, nodeUrl: safeNodeUrl });
   // Probe immediately, so the operator learns RIGHT NOW whether the node
   // they just pointed at is actually up. Declaring a dead node is still a
   // valid declaration - the answer says so rather than pretending it is a
