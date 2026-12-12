@@ -49,7 +49,7 @@ never left the service.
 | Deployment role: buyer-side client or node-side witness | `GET /api/deployment`, `POST /api/deployment` |
 | Selective disclosure behind a prover seam (Phase 1: local redaction, **not** ZK) | `GET /api/prover`, `POST /api/disclose` |
 | Explicit, audited removal of an agent that has no evidence | `DELETE /api/agents/:id` |
-| 16 MCP tools for the assistant | `addon/mcp/server.js` |
+| 17 MCP tools for the assistant | `addon/mcp/server.js` |
 | Operator UI | `addon/mosaic-addon/attestor/renderer/` |
 | Agent knowledge | Mosaic Vault box "Attestor" |
 
@@ -250,7 +250,7 @@ no panel error), and the Vault box. It exits non-zero if any check fails.
 [  ok  ] the service answers - http://127.0.0.1:8850 - attestor 0.1.0
 [  ok  ] the audit chain is intact - 82 entries, no break
 [  ok  ] the service moves no money - moneyMoved=false
-[  ok  ] the MCP server exposes every tool - 16 live tools
+[  ok  ] the MCP server exposes every tool - 17 live tools
 [  ok  ] the Vault box is seeded - box-1797026850691, 7 topics
 ...
 All checks passed.
@@ -446,7 +446,7 @@ zero-knowledge, and that evidence is retained rather than deleted.
 | File | What |
 | --- | --- |
 | `docs/API-CONTRACT.md` | The authoritative HTTP API |
-| `docs/MCP-TOOLS.md` | The authoritative list of 16 MCP tools |
+| `docs/MCP-TOOLS.md` | The authoritative list of 17 MCP tools |
 | `docs/BUSINESS-BRIEF.md` | Client-facing pitch: the argument, the segments, the sourced regulatory drivers, the competitive landscape, and the honest limits |
 | `docs/MARKET-LANDSCAPE.md` | The full sourced market research behind §9 of the brief — payment protocols, observability, the IETF receipts cluster, procurement demand |
 

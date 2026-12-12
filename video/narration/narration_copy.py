@@ -114,8 +114,8 @@ SCENES = [
         "text": (
             "What exists today already works. "
             "Permits, signed receipts, independent verification, price reconciliation, "
-            "the audit chain, both deployment modes, sixteen agent tools and an operator console, "
-            "with two hundred and five automated checks passing. "
+            "the audit chain, both deployment modes, seventeen agent tools and an operator console, "
+            "with three hundred and eight automated checks passing. "
             "It only makes the transaction provable."
         ),
     },

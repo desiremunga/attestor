@@ -823,7 +823,7 @@ class S10(TimedScene):
             "Price reconciliation, declared vs observed",
             "Hash-linked audit chain",
             "Buyer-side and node-side modes",
-            "16 agent tools and an operator console",
+            "17 agent tools and an operator console",
         ]
 
         left = VGroup(*[self._row(s) for s in items[:3]])
@@ -835,7 +835,7 @@ class S10(TimedScene):
         self.play(FadeIn(right, lag_ratio=0.18), run_time=1.1)
         self.wait(0.8)
 
-        badge_txt = txt("205 automated checks passing", 20, NODE, BOLD)
+        badge_txt = txt("308 automated checks passing", 20, NODE, BOLD)
         badge = VGroup(
             RoundedRectangle(corner_radius=0.28, width=badge_txt.width + 0.9, height=0.66,
                              stroke_color=NODE, stroke_width=2,

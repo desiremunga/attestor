@@ -543,7 +543,7 @@ server.tool(
 //
 // These are the tools whose routes the API puts behind the bearer check.
 // Attestor discloses what it needs one for: it authenticates a call before
-// it will act on it, and it hands out a signature. Seven of the sixteen
+// it will act on it, and it hands out a signature. Eight of the seventeen
 // tools need a credential; the other nine are read-only and need none.
 // (attestor_agents and attestor_deployment are read-only and sit further
 // down this file, next to the tools whose results they explain.)
