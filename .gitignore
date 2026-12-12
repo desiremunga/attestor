@@ -21,3 +21,8 @@ npm-debug.log*
 # The service launcher is GENERATED from attestor-service.vbs.template by
 # scripts/install-service.js, and it embeds this machine's install path.
 scripts/attestor-service.vbs
+
+# video-problem/ was an abandoned 13-scene draft of the explainer: it has no
+# script.py and it never produced a final.mp4, so it is a scratch copy, not a
+# deliverable. The finished video pipeline is video/.
+video-problem/
