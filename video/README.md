@@ -52,11 +52,22 @@ python -m venv .venv && .venv/Scripts/pip install manim edge-tts pillow numpy
   inside `force_style` both break the filter parser. Use a relative path
   with ffmpeg's working directory set to the build folder, and escape the
   commas as `\,`.
+- **Do not use the `subtitles` filter at 1080p.** It converts the SRT to
+  ASS with the ASS default `PlayRes` of 384x288, and libass then scales
+  the whole script by the frame ratio - 5x at 1080p. The captions come out
+  enormous, wrap into a dozen lines and spill off the top of the frame,
+  while the SRT itself looks perfectly fine. `build.py` writes the ASS
+  itself with `PlayResX`/`PlayResY` set to the real frame size and
+  `WrapStyle: 2`, so the scale is 1 and the line breaks are the ones the
+  builder chose. The `ass` filter is then used instead of `subtitles`.
 - **`-ss` before `-i` resets timestamps.** The subtitle filter then looks
   for cues at t=0. Put `-ss` after `-i`.
 - **libass needs the font.** Point `fontsdir` at a directory holding the
   `.ttf` files; a Windows font path inside a filter argument does not
   resolve.
+- **`volumedetect` reports at INFO level.** With `-v error` the capture
+  comes back empty and the audio checks silently never run. Verify that a
+  level was actually measured rather than assuming the check executed.
 
 ## Accuracy
 
