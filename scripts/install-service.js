@@ -48,25 +48,46 @@ if (!existsSync(VBS)) {
 }
 mkdirSync(join(ROOT, 'data'), { recursive: true });
 
-// Keep the launcher's pinned port in step with the installer's intent.
+// SUBSTITUTE THE LAUNCHER'S PLACEHOLDERS.
+//
+// The launcher is a TRACKED file, so it arrives on any machine carrying the
+// placeholders below. If only the PORT is stamped, the install directory
+// and the node.exe path keep pointing at the machine the file was written
+// on: the task registers successfully and then launches nothing, and the
+// health poll fails with no message explaining why.
+//
+// Every path is therefore derived at install time:
+//   - the install directory  -> ROOT, wherever this repo actually lives
+//   - the node executable    -> process.execPath, the node running THIS
+//                               installer (not "node" from the PATH, which
+//                               may be a different install)
+//   - the port               -> PORT
+const NODE_EXE = process.execPath;
 const vbsText = readFileSync(VBS, 'utf8');
-const stamped = vbsText.replace(
-  /env\("ATTESTOR_PORT"\)\s*=\s*"[^"]*"/i,
-  `env("ATTESTOR_PORT") = "${PORT}"`,
-);
+const stamped = vbsText
+  .replace(/@@ROOT@@/g, ROOT)
+  .replace(/@@NODE_EXE@@/g, NODE_EXE)
+  .replace(/@@PORT@@/g, String(PORT));
 if (stamped !== vbsText) {
-  writeFileSync(VBS, stamped);
-  console.log(`[attestor-service] launcher pinned to port ${PORT}`);
+  writeFileSync(VBS, stamped, 'utf8');
+  console.log(`[attestor-service] launcher written for ${ROOT} on port ${PORT}`);
+  console.log(`[attestor-service] launcher runs ${NODE_EXE}`);
 }
 
 const user = process.env.USERNAME || 'User';
-const domain = process.env.USERDOMAIN || 'LAPTOP-ICA3RMJD';
+// The domain is NOT hardcoded. A launcher that names somebody else's
+// domain registers a task whose trigger can never fire.
+const domain = process.env.USERDOMAIN || '';
+// The account string is built once and reused by BOTH the trigger and the
+// principal. If they disagree, the task registers against one account and
+// runs as another.
+const account = domain ? `${domain}\\${user}` : user;
 
 const script = `
 $ErrorActionPreference = 'Stop'
 $action = New-ScheduledTaskAction -Execute 'C:\\WINDOWS\\System32\\wscript.exe' -Argument '"${VBS}"'
-$trigger = New-ScheduledTaskTrigger -AtLogOn -User '${domain}\\${user}'
-$principal = New-ScheduledTaskPrincipal -UserId '${domain}\\${user}' -LogonType Interactive -RunLevel Limited
+$trigger = New-ScheduledTaskTrigger -AtLogOn -User '${account}'
+$principal = New-ScheduledTaskPrincipal -UserId '${account}' -LogonType Interactive -RunLevel Limited
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
 Register-ScheduledTask -TaskName '${TASK_NAME}' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
 'task registered'

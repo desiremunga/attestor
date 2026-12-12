@@ -24,7 +24,14 @@ import { fileURLToPath } from 'node:url';
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const PORT = 8897;
 const BASE = `http://127.0.0.1:${PORT}`;
-const SCRATCH = 'C:/Users/User/attestor/data/test-node-url';
+// THE SCRATCH DIRECTORY IS DERIVED FROM THIS REPO, NEVER HARDCODED.
+//
+// A hardcoded absolute path means the suite writes its scratch database and
+// its scratch signing identity into WHATEVER installation happens to live at
+// that path - so running the suite from a fresh clone writes into someone
+// else's production data directory, next to the real audit chain. The
+// scratch directory is derived from the repo that is running the test.
+const SCRATCH = path.join(ROOT, 'data', 'test-node-url');
 const BOOT = 'att_probe_node_0123456789abcdef';
 
 let pass = 0, fail = 0;
