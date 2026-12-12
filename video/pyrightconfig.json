@@ -1,0 +1,5 @@
+{
+  "venv": "C:/Users/User/attestor-scratch/venv-video",
+  "reportMissingImports": "none",
+  "include": ["."]
+}

@@ -1,0 +1,216 @@
+"""
+Assemble the Attestor explainer into a single deliverable.
+
+Inputs:
+  media/videos/script/<quality>/S01.mp4 ... S10.mp4   the rendered scenes
+  audio/<scene>.mp3                                  the narration
+  audio/<scene>.srt                                  the narration, timed
+
+Output:
+  final.mp4   video + audio + burned-in subtitles
+
+Everything is anchored to the RENDERED video timeline rather than to the
+narration, because the narration sits LEAD seconds into each scene and the
+rendered scene length is what the viewer actually sees. If the two ever
+drifted, subtitles would slide out of sync with the voice - so the offsets
+are computed from the video files, not assumed.
+
+Usage:
+  python build.py [quality]      e.g. python build.py 480p15
+"""
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "narration"))
+from narration_copy import SCENES  # noqa: E402
+
+VIDEO = Path(__file__).resolve().parent
+QUALITY = sys.argv[1] if len(sys.argv) > 1 else "480p15"
+
+LEAD = 0.20  # seconds of silence before the narration starts in each scene
+BUILD = VIDEO / "_build"
+
+
+def run(cmd, cwd=None):
+    result = subprocess.run(cmd, capture_output=True, text=True, cwd=cwd)
+    if result.returncode != 0:
+        print(result.stdout[-3000:])
+        print(result.stderr[-4000:])
+        raise SystemExit(f"command failed: {' '.join(cmd[:6])} ...")
+    return result
+
+
+def probe(args, path):
+    return subprocess.run(
+        ["ffprobe", "-v", "error", *args, str(path)],
+        capture_output=True, text=True,
+    ).stdout.strip()
+
+
+def duration(path: Path) -> float:
+    return float(probe(
+        ["-show_entries", "format=duration",
+         "-of", "default=noprint_wrappers=1:nokey=1"], path))
+
+
+def stage_fonts():
+    """Copy the console font into the build dir.
+
+    libass will not resolve a Windows font path passed through a filter
+    argument without escaping trouble, but it will read a directory of fonts
+    handed to it as fontsdir. The copy is a build artefact, not a source
+    file, and is not committed.
+    """
+    fonts = BUILD / "fonts"
+    fonts.mkdir(parents=True, exist_ok=True)
+    src = Path("C:/Windows/Fonts")
+    copied = []
+    for name in ("consola.ttf", "consolab.ttf", "consolai.ttf", "consolaz.ttf"):
+        p = src / name
+        if p.exists():
+            shutil.copy2(p, fonts / name)
+            copied.append(name)
+    return copied
+
+
+def srt_time(t: str) -> float:
+    h, m, rest = t.split(":")
+    s, ms = rest.split(",")
+    return int(h) * 3600 + int(m) * 60 + int(s) + int(ms) / 1000
+
+
+def stamp(t: float) -> str:
+    ms = int(round(t * 1000))
+    h, ms = divmod(ms, 3600_000)
+    m, ms = divmod(ms, 60_000)
+    s, ms = divmod(ms, 1000)
+    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+
+def parse_srt(path: Path):
+    """Yield (start, end, text) from an SRT file."""
+    block = path.read_text(encoding="utf-8").strip().split("\n\n")
+    for chunk in block:
+        lines = [ln for ln in chunk.strip().splitlines() if ln.strip()]
+        if len(lines) < 2:
+            continue
+        m = re.match(r"(\d+:\d+:\d+,\d+)\s*-->\s*(\d+:\d+:\d+,\d+)", lines[1])
+        if not m:
+            continue
+        text = " ".join(lines[2:]).strip()
+        if not text:
+            continue
+        yield srt_time(m.group(1)), srt_time(m.group(2)), text
+
+
+def main():
+    scene_dir = VIDEO / "media" / "videos" / "script" / QUALITY
+    scene_files = [scene_dir / f"S{i:02d}.mp4" for i in range(1, len(SCENES) + 1)]
+    missing = [p.name for p in scene_files if not p.exists()]
+    if missing:
+        raise SystemExit(f"missing scene renders: {missing}")
+
+    audio = VIDEO / "audio"
+    for s in SCENES:
+        if not (audio / f"{s['id']}.mp3").exists():
+            raise SystemExit(f"missing narration: {s['id']}.mp3")
+
+    BUILD.mkdir(exist_ok=True)
+    fonts = stage_fonts()
+    print(f"staged fonts: {', '.join(fonts) or 'none'}")
+
+    # 1. Concatenate the scenes. Identical encoder settings, so this is a
+    #    stream copy - no quality loss, no re-encode.
+    concat_list = BUILD / "concat.txt"
+    concat_list.write_text(
+        "".join(f"file '{p.as_posix()}'\n" for p in scene_files), encoding="utf-8"
+    )
+    silent = BUILD / "video_only.mp4"
+    run(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0",
+         "-i", str(concat_list), "-c", "copy", str(silent)])
+    print(f"video timeline: {duration(silent):.2f}s")
+
+    # 2. Offsets, taken from the rendered scenes.
+    offsets = []
+    t = 0.0
+    for p in scene_files:
+        d = duration(p)
+        offsets.append(t)
+        t += d
+    total = t
+
+    # 3. One subtitle file, offset to the video timeline.
+    srt_out = BUILD / "subtitles.srt"
+    cues = []
+    for scene, offset in zip(SCENES, offsets):
+        for start, end, text in parse_srt(audio / f"{scene['id']}.srt"):
+            cues.append((offset + LEAD + start, offset + LEAD + end, text))
+    cues.sort()
+    srt_out.write_text(
+        "\n\n".join(
+            f"{i}\n{stamp(a)} --> {stamp(b)}\n{text}"
+            for i, (a, b, text) in enumerate(cues, 1)
+        ) + "\n",
+        encoding="utf-8",
+    )
+    print(f"subtitles: {len(cues)} cues -> {srt_out.name}")
+
+    # 4. Mix the narration onto the video timeline. Each scene's track is
+    #    delayed to its own start, so drift cannot accumulate.
+    cmd = ["ffmpeg", "-y", "-i", str(silent)]
+    for s in SCENES:
+        cmd += ["-i", str(audio / f"{s['id']}.mp3")]
+    filters = []
+    labels = []
+    for i, offset in enumerate(offsets):
+        ms = int(round((offset + LEAD) * 1000))
+        filters.append(f"[{i + 1}:a]adelay={ms}|{ms}[d{i}]")
+        labels.append(f"[d{i}]")
+    filters.append("".join(labels) +
+                   f"amix=inputs={len(labels)}:normalize=0:duration=longest[mixed]")
+    # Burn the subtitles in, so the file carries them everywhere - a client
+    # dropping it into a slide deck or a chat should see the words.
+    # Relative paths plus escaped commas keep the filter argument parsable;
+    # ffmpeg runs with the build directory as its working directory.
+    h = int(probe(["-select_streams", "v:0", "-show_entries", "stream=height",
+                   "-of", "csv=p=0"], silent))
+    font_size = max(20, round(h * 0.035))
+    margin_v = max(12, round(h * 0.024))
+    style = (
+        "FontName=Consolas\\,FontSize={fs}\\,PrimaryColour=&H00FFFFFF"
+        "\\,OutlineColour=&HC0000000\\,BorderStyle=3\\,Outline=1\\,Shadow=0"
+        "\\,MarginV={mv}\\,Alignment=2"
+    ).format(fs=font_size, mv=margin_v)
+    filters.append(
+        "[0:v]subtitles=filename=subtitles.srt:fontsdir=fonts"
+        ":force_style=" + style + "[vs]"
+    )
+    # Open from black and close to black. Two seconds of tail, so the last
+    # subtitle is not the last thing on screen.
+    tail = 2.0
+    filters.append(
+        f"[vs]fade=t=in:st=0:d=0.7:color=black,"
+        f"fade=t=out:st={total - tail:.2f}:d={tail}:color=black[v]"
+    )
+    print(f"subtitle style: font {font_size}px, margin {margin_v}px "
+          f"(frame height {h})")
+
+    out = VIDEO / "final.mp4"
+    cmd += [
+        "-filter_complex", ";".join(filters),
+        "-map", "[v]", "-map", "[mixed]",
+        "-c:v", "libx264", "-preset", "slow", "-crf", "19", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+        str(out),
+    ]
+    run(cmd, cwd=BUILD)
+
+    print(f"\nfinal.mp4: {out.stat().st_size / 1e6:.1f} MB, {duration(out):.2f}s")
+    print(f"           {out}")
+
+
+if __name__ == "__main__":
+    main()

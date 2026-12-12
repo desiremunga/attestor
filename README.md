@@ -339,12 +339,40 @@ manifest without it.
 
 ---
 
+## The explainer video
+
+`video/` builds a three-minute animated explainer of what Attestor is and
+does it. The narration is generated first, and each Manim scene reads its
+own measured duration, so the words and the animations are locked together
+rather than aligned by hand.
+
+```bash
+python video/narration/generate.py
+python -m manim -r 1920,1080 --fps 30 --media_dir ./video/media video/script.py \
+    S01 S02 S03 S04 S05 S06 S07 S08 S09 S10
+python video/build.py 1080p30
+python video/verify.py
+```
+
+`build.py` stitches the scenes, mixes the narration onto the video
+timeline and burns in the subtitles. `verify.py` checks the result without
+anyone having to watch it: duration against the three-minute target, ink
+bleeding off the frame edge, blank frames, subtitle cue integrity and
+audio levels.
+
+The copy describes only behaviour the implementation actually has, and
+scene 09 states the limits outright - that the witness role is a
+self-declaration, that phase 1 disclosure is local redaction rather than
+zero-knowledge, and that evidence is retained rather than deleted.
+
+---
+
 ## Documentation
 
 | File | What |
 | --- | --- |
 | `docs/API-CONTRACT.md` | The authoritative HTTP API |
-| `docs/MCP-TOOLS.md` | The authoritative list of 13 MCP tools |
+| `docs/MCP-TOOLS.md` | The authoritative list of 16 MCP tools |
 
 ---
 
@@ -353,10 +381,11 @@ manifest without it.
 ```
 backend/lib/db.js       storage, permits, outcomes, signing, prices, retention, audit chain
 backend/server.js       the loopback API
-addon/mcp/server.js     the MCP server (13 tools)
+addon/mcp/server.js     the MCP server (16 tools)
 addon/mcp/setup.js      MCP registration + key issuance
 addon/vault/seed-vault.mjs   the Vault box, written through the app
 addon/mosaic-addon/attestor/ the add-on: manifest + renderer
+video/                the three-minute explainer: Manim scenes, Edge TTS narration
 addon/scripts/install-addon.js
 scripts/install-service.js    the Windows scheduled task
 scripts/attestor-service.vbs  the hidden launcher

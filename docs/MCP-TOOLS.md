@@ -1,7 +1,7 @@
 # Attestor MCP tools (authoritative)
 
 The MCP server is `addon/mcp/server.js`, registered into Mosaic as the
-`attestor` stdio plugin. It exposes exactly **13 tools** — no more, no fewer.
+`attestor` stdio plugin. It exposes exactly **16 tools** — no more, no fewer.
 
 `tests/mcp-e2e.mjs` asserts this list FIRST, before any behaviour is tested.
 A rename therefore fails loudly in the test suite rather than silently in the
