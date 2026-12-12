@@ -42,9 +42,10 @@ const CDP_PORT = Number(process.env.MOSAIC_CDP_PORT || 9333);
 
 const BOX_NAME = 'Attestor';
 const BOX_DESCRIPTION =
-  'Attestor - local authority for Mosaic agents. Scoped permits, expiry, revocation, spend caps, signed receipts, ' +
-  'hash-chained audit, price reconciliation and independently checkable evidence. Local-only: loopback API on 8850, ' +
-  'no money moves, no chain signing.';
+  'Attestor - local authority for Mosaic agents. Scoped permits bound to a slot and endpoint, expiry, revocation, ' +
+  'spend caps enforced before the call, signed receipts, a hash-chained audit with an external head anchor, ' +
+  'price reconciliation, selective disclosure that is local redaction and NOT zero-knowledge, and an honest ' +
+  'statement of what it cannot yet prove. Local-only: loopback API on 8850, no money moves, no chain signing.';
 
 const API_BASE = 'http://127.0.0.1:8850';
 
@@ -83,7 +84,8 @@ const ENTRIES = [
     label: 'How to use the Attestor MCP tools',
     content: [
       'Attestor is exposed to the agent as a small, focused MCP server. These are the tools, and these are',
-      'the EXACT names - the server serves no others.',
+      'the EXACT names - the server serves no others. SIXTEEN tools in total: nine read-only and seven that',
+      'require an API key.',
       '',
       'REGISTRATION (do this first):',
       '- attestor_agents - list the registered agents.',
@@ -154,15 +156,23 @@ const ENTRIES = [
       '',
       '- IT NEVER MOVES MONEY. It does not transfer funds, settle payments, sign blockchain transactions or execute',
       '  payouts. A 402 Payment Required response is recorded as a PRICE OBSERVATION, not as a payment.',
-      '- IT NEVER SIGNS FOR A SETTLEMENT LAYER. Attestor signs receipts and attestations with its own Ed25519 key.',
-      '  A chain-level attestation is a different artefact and must not be presented as if it were this one.',
+      '- IT NEVER SIGNS FOR A SETTLEMENT LAYER. Attestor signs receipts and attestations with the LOCAL',
+      '  SERVICE IDENTITY key, not with an agent key. An agent may register a public key, but that key is',
+      '  recorded metadata and is never a signer. A chain-level attestation is a different artefact and must',
+      '  not be presented as if it were this one.',
       '- IT NEVER HOLDS PATIENT RECORDS OR SENSITIVE CONTENT. The Vault box holds policy and pointers only.',
       '- IT NEVER DELETES EVIDENCE. Revocation sets a state and keeps the record. Child rows are removed explicitly,',
       '  never by a silent database cascade that would orphan the evidence.',
-      '- IT NEVER GRANTS UNBOUNDED AUTHORITY. There is no wildcard permit and no unlimited spend cap.',
+      '- IT NEVER GRANTS UNBOUNDED AUTHORITY BY ACCIDENT. There is no wildcard permit and no wildcard scope: a',
+      '  scope grants exactly the verbs it names and nothing else. A spend cap is checked BEFORE the call it',
+      '  authorises. An OMITTED cap means deliberately unlimited, but a BLANK cap is a client error - a blank',
+      '  field is never silently read as zero and never silently read as unlimited.',
       '',
       'The audit log is HASH CHAINED. Every mutation writes an entry whose hash covers the previous entry, so a',
-      'tampered or removed row is detectable by attestor_verify.',
+      'tampered row is detectable by attestor_verify_attestation. The chain also keeps an external head anchor',
+      '(entry count plus head hash, written in the same transaction as the entry), so a DELETED TAIL or a fully',
+      'rewritten chain is reported as broken rather than as intact. Every mutation, including a retention',
+      'heartbeat and an agent removal, appends an audit entry.',
     ].join('\n'),
   },
   {
@@ -176,8 +186,10 @@ const ENTRIES = [
       '- a spend cap and a currency',
       '- revocability, held by the issuer',
       '',
-      'A RECEIPT is the evidence. It is produced after a permitted action and is signed with the agent Ed25519',
-      'key. It can be checked independently by anyone holding the receipt, without access to the service.',
+      'A RECEIPT is the evidence. It is produced after a permitted action and is signed with the LOCAL SERVICE',
+      'IDENTITY Ed25519 key - NOT with the agent key. It can be checked independently by anyone holding the',
+      'receipt, without access to the service. The receipt carries the signed payload, the signature, the',
+      'algorithm, the witness role and the price verdict.',
       '',
       'An OUTCOME ATTESTATION adds the commercial dimension: the declared price for the outcome, the observed',
       'result, and a price reconciliation against the declared price_per_outcome.',
@@ -187,8 +199,21 @@ const ENTRIES = [
       'audited later.',
       '',
       'SELECTIVE DISCLOSURE is designed for now and proven later. A disclosure artefact reveals only the fields a',
-      'requester is entitled to see, so a user can show that a permit existed without showing everything else.',
-      'Phase 1 is Ed25519 plus hashes plus receipts plus the hash chain; a ZK prover is not required to operate.',
+      'requester is entitled to see, plus the issuer signature over the FULL record, so a user can show that a',
+      'permit existed without showing everything else. PHASE 1 IS LOCAL REDACTION, NOT ZERO-KNOWLEDGE: it proves',
+      'what was DISCLOSED, not what was WITHHELD. Never describe it as a zero-knowledge proof, a Midnight proof or',
+      'a privacy guarantee. A real prover registers behind the same interface later without changing the API,',
+      'the MCP tools or the renderer.',
+      '',
+      'THE WITNESS ROLE IS A SELF-DECLARATION. The role - buyer or node - is the witness own statement, signed',
+      'into every receipt so a verifier can tell which kind of evidence it holds. A valid signature proves the',
+      'signer said it; it does NOT independently prove the signer really is the named node. Never present the',
+      'role as proof of node identity.',
+      '',
+      'A PERMIT IS BOUND TO ITS SLOT AND ENDPOINT. It authorises one AIM slot and one endpoint. The cap is',
+      'authorised against the price DECLARED for that exact node licence, slot and endpoint, before the node is',
+      'called, and the check-call-settle sequence is serialised so two concurrent calls cannot both spend the',
+      'same headroom.',
     ].join('\n'),
   },
   {
@@ -221,18 +246,58 @@ const ENTRIES = [
     ].join('\n'),
   },
   {
+    label: 'What Attestor cannot prove today',
+    content: [
+      'These are the limits of the CURRENT build, stated so the agent does not overclaim. They are honest',
+      'limits, not defects, and none of them is planned work hiding behind a date.',
+      '',
+      '- THERE IS NO LIVE HYPERCYCLE NODE ON THIS MACHINE. Node-side behaviour is implemented and tested against',
+      '  a stand-in AIM node. The node-side path is plug-and-play by construction - the operator declares the',
+      '  node once - but it has not been proven against a production node.',
+      '- PHASE 1 DISCLOSURE IS NOT ZERO-KNOWLEDGE. Midnight proving is Phase 2 and is not available.',
+      '- THE OUTBOUND CALL GUARD CHECKS THE LITERAL HOST ONLY. A public hostname that resolves to a private',
+      '  address, or DNS rebinding, is not detected. A private or local node URL is allowed only when the',
+      '  operator has declared it.',
+      '- THE PERMIT LOCK IS IN-PROCESS. It is correct for one loopback service. A multi-process deployment',
+      '  would need the lock to become a conditional database update.',
+      '- NO INDEPENDENT PENETRATION TEST AND NO FORMAL STANDARDS-CONFORMANCE TEST exists for x402, AP2, Visa,',
+      '  Mastercard, MCP payment extensions or the IETF drafts.',
+      '- ATTESTOR DOES NOT COMPUTE THE CANONICAL HYPERCYCLE TILLING SCORE. Its counts corroborate; they never',
+      '  replace the node own record.',
+      '- THE WITNESS ROLE IS A DECLARATION, NOT PROOF OF NODE IDENTITY (see the evidence-model entry).',
+    ].join('\n'),
+  },
+  {
     label: 'Operating Attestor',
     content: [
       'The service runs as a Windows scheduled task called "Attestor API", launched at logon by a hidden wscript',
       'host. It listens on 127.0.0.1:8850 and refuses to serve anything but loopback.',
       '',
       'Commands:',
-      '  node backend/server.js              - run the API in the foreground (development)',
+      '  node backend/server.js              - run the API in the foreground (development only - the service',
+      '                                         already runs as the scheduled task, and starting a second one',
+      '                                         collides on port 8850)',
+      '  node scripts/service-control.js status|stop|start|restart - the service lifecycle. Use this rather',
+      '                                         than schtasks /End, which ends the task but ORPHANS the node',
+      '                                         process and leaves the OLD code serving the port.',
       '  node scripts/install-service.js     - install or restart the scheduled task',
       '  node addon/mcp/setup.js             - register or refresh the MCP plugin entry',
       '  node addon/scripts/install-addon.js - install the add-on into Mosaic',
       '  node addon/vault/seed-vault.mjs     - seed this box',
-      '  node tests/run.mjs                  - the integration and security suite',
+      '  node scripts/reload-addon.mjs       - reload the add-on tab in Mosaic and prove the change landed',
+      '',
+      'TESTS (each suite uses its own scratch database and its own port, so none of them can touch production',
+      'evidence):',
+      '  npm run test:all                   - every suite below (293 checks at present: 159 integration and',
+      '                                         security, 58 MCP end-to-end, 36 API hardening, 14 route sweep,',
+      '                                         12 node-URL, 14 spend-cap)',
+      '  npm test                           - the integration and security suite alone',
+      '  npm run test:mcp                   - the MCP end-to-end suite',
+      '  npm run test:api-hardening         - the HTTP edge suite (SSRF, endpoint escape, licence agreement,',
+      '                                         permit binding, malformed input, agent removal)',
+      '  npm run test:nodeurl               - the node-URL surface',
+      '  npm run test:spendcap              - the spend cap, including the concurrent-call case',
+      '  npm run test:routes                - the route sweep',
       '',
       'CREDENTIALS. The API needs a bearer key for mutations; reads are open on loopback. The renderer has no',
       'filesystem access, so the operator pastes the key into the add-on, which keeps it in that add-on\'s own',
@@ -267,7 +332,23 @@ function findOrCreateBox() {
   const index = readJson(VAULT_INDEX, { boxes: [] });
   if (!Array.isArray(index.boxes)) index.boxes = [];
   const existing = index.boxes.find((b) => b.name && b.name.toLowerCase() === BOX_NAME.toLowerCase());
-  if (existing) return { index, box: existing, created: false };
+  if (existing) {
+    // THE DESCRIPTION IS PART OF THE CONTENT, AND IT GOES STALE THE MOMENT
+    // THE CONTENT CHANGES.
+    //
+    // The description is what the agent reads BEFORE deciding to open the
+    // box, so a description that still describes the previous version of
+    // the box is worse than no description at all - it tells the agent the
+    // box is about something it no longer covers. A seeder that sets the
+    // description only when it CREATES the box leaves the old text in
+    // place forever, because re-seeding finds the box by name and takes
+    // the "already exists" branch.
+    if (existing.description !== BOX_DESCRIPTION) {
+      existing.description = BOX_DESCRIPTION;
+      existing.updatedAt = Date.now();
+    }
+    return { index, box: existing, created: false };
+  }
 
   const now = Date.now();
   const box = {
@@ -303,8 +384,18 @@ function writeBoxContent(box, entries) {
     });
   }
 
+  // A LABEL THAT CHANGED OR WAS DROPPED LEAVES AN ORPHAN BEHIND.
+  //
+  // Upserting by label only ever ADDS or UPDATES. If a topic is renamed or
+  // removed, the old entry stops matching anything and stays in the box
+  // forever, so the box ends up holding two versions of the same thing and
+  // the entry count no longer matches the topic list. The incoming set is
+  // authoritative, so anything not in it is deleted.
+  const incomingLabels = new Set(entries.map((e) => e.label));
+  const orphans = prior.filter((p) => !incomingLabels.has(p.label));
+
   writeJson(file, { boxId: box.id, entries: merged });
-  return { file, entries: merged };
+  return { file, entries: merged, orphans };
 }
 
 function grantToAgents(box) {
@@ -415,6 +506,25 @@ async function seedLive(cdp) {
     }
     if (!box.id) return { error: 'box has no id' };
 
+    // REFRESH THE DESCRIPTION ON AN EXISTING BOX.
+    //
+    // The description is what the agent reads before it decides to open the
+    // box. A box whose content grew while its description still names the
+    // old topics tells the agent the box is about something it no longer
+    // covers. The app owns the description, so it is written through the
+    // bridge, not by editing the index file.
+    if (!created && (box.description || '') !== BOX_DESCRIPTION) {
+      try {
+        const upd = await api.vault.updateBox(box.id, { description: BOX_DESCRIPTION });
+        box.description = BOX_DESCRIPTION;
+        void upd;
+      } catch (e) {
+        // A bridge without updateBox is not a failure of the seed; the
+        // entries still land. Say so rather than pretending it updated.
+        console.warn('  note: the vault bridge has no updateBox, so the box description was not refreshed');
+      }
+    }
+
     const existing = await api.vault.getBoxContent(box.id);
     const prior = (existing && existing.entries) || [];
     const results = [];
@@ -426,6 +536,22 @@ async function seedLive(cdp) {
       } else {
         await api.vault.addEntry(box.id, { label: e.label, content: e.content });
         results.push({ label: e.label, action: 'added' });
+      }
+    }
+
+    // DELETE THE ORPHANS.
+    //
+    // Upserting by label never removes anything, so a renamed or dropped
+    // topic leaves the previous entry in the box and the count drifts.
+    // The incoming set is authoritative.
+    const incomingLabels = new Set(ENTRIES.map(e => e.label));
+    for (const p of prior) {
+      if (incomingLabels.has(p.label)) continue;
+      try {
+        await api.vault.deleteEntry(box.id, p.id);
+        results.push({ label: p.label, action: 'deleted' });
+      } catch (e) {
+        results.push({ label: p.label, action: 'delete-failed' });
       }
     }
 

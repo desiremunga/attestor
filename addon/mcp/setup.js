@@ -274,6 +274,7 @@ export function register() {
       'prove what an agent did; price reconciliation against a node licence\'s declared price_per_outcome; a ' +
       'hash-linked audit chain that makes the whole history tamper-evident; a proof-of-n^2-work EVIDENCE PACK for a ' +
       'node operator; and the licence-custody retention metric (retained humans x 1024 licences). ' +
+      'SIXTEEN tools in total: nine that read and seven that require a key. ' +
       'READ TOOLS (no API key needed): attestor_status, attestor_agents, attestor_permit_check, ' +
       'attestor_verify_attestation, attestor_receipts, attestor_price_check, attestor_proof_of_work, ' +
       'attestor_retained_users, attestor_deployment. ' +

@@ -324,6 +324,17 @@ function main() {
   entry.source = { type: 'dev', path: ADDON_DIR };
   delete entry.lastError;
 
+  // REFRESH THE NAME AND DESCRIPTION FROM THE MANIFEST.
+  //
+  // Preserving every field of the existing entry also preserves a STALE
+  // description: the copy Mosaic shows on the add-on card would keep
+  // describing a version of Attestor that no longer exists. The manifest is
+  // the source of truth for both fields, so they are refreshed on every
+  // install, while everything else (activated, grantedPermissions, buckets)
+  // is preserved.
+  if (manifest.name) entry.name = manifest.name;
+  if (manifest.description) entry.description = manifest.description;
+
   // `activated` is written ONLY for a brand-new entry, because Mosaic's
   // initAddons() skips any entry whose `activated` is falsy.
   if (!existing) entry.activated = true;

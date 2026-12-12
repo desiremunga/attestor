@@ -1,9 +1,9 @@
 {
   "manifestVersion": 1,
   "id": "attestor",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "name": "Attestor",
-  "description": "Authority and attestation plane for Mosaic agents: scoped revocable permits, signed outcome attestations, price reconciliation against declared prices, and a hash-linked audit chain.",
+  "description": "Scoped revocable permits bound to a slot and endpoint, spend caps enforced before the call, signed attestations, price reconciliation, hash-linked audit. Disclosure is local redaction, not ZK.",
   "author": "Attestor",
   "ipcNamespace": "attestor",
   "minAppVersion": "0.1.7",
