@@ -48,9 +48,30 @@ never left the service.
 | Licence-custody retention metric | `GET /api/retention` |
 | Deployment role: buyer-side client or node-side witness | `GET /api/deployment`, `POST /api/deployment` |
 | Selective disclosure behind a prover seam (Phase 1: local redaction, **not** ZK) | `GET /api/prover`, `POST /api/disclose` |
+| Explicit, audited removal of an agent that has no evidence | `DELETE /api/agents/:id` |
 | 16 MCP tools for the assistant | `addon/mcp/server.js` |
 | Operator UI | `addon/mosaic-addon/attestor/renderer/` |
 | Agent knowledge | Mosaic Vault box "Attestor" |
+
+### What a call is allowed to reach
+
+`POST /api/call/aim` is the only route that turns client input into an
+outbound request, so it carries the strictest rules in the service:
+
+- the **node URL** may be a public host, or a private/local address the
+  operator has **declared** (`POST /api/deployment { mode:'buyer', nodeUrl }`).
+  Otherwise a caller could point a call at the cloud metadata service or a
+  LAN admin page and use Attestor as a request proxy for the operator's
+  own network. (The check is on the literal host, so a public name that
+  resolves to a private address is a known limit.)
+- the **endpoint** is confined to the AIM slot path — no traversal, no
+  query, no fragment, no percent-encoding.
+- the node's response body is **bounded**, and its `/info` body is filtered
+  to the node's identity fields before it is returned.
+- a **permit is bound to the slot and endpoint it was issued for**: a permit
+  granted for one endpoint cannot be spent on another.
+- a **node-side witness** refuses a node that reports a licence other than
+  the one it witnesses.
 
 ---
 
