@@ -18,6 +18,7 @@ are computed from the video files, not assumed.
 Usage:
   python build.py [quality]      e.g. python build.py 480p15
 """
+import json
 import re
 import shutil
 import subprocess
@@ -54,6 +55,105 @@ def duration(path: Path) -> float:
     return float(probe(
         ["-show_entries", "format=duration",
          "-of", "default=noprint_wrappers=1:nokey=1"], path))
+
+
+def dims(path: Path) -> tuple[int, int]:
+    out = probe(["-select_streams", "v:0", "-show_entries", "stream=width,height",
+                 "-of", "default=noprint_wrappers=1:nokey=1"], path).split()
+    return int(out[0]), int(out[1])
+
+
+def safe_duration(path: Path):
+    """Duration in seconds, or None if the file cannot be read.
+
+    A truncated or half-written render has no duration at all, and
+    float('') raises - so every probe of a possibly-damaged file goes
+    through here.
+    """
+    try:
+        return duration(path)
+    except (ValueError, IndexError):
+        return None
+
+
+def scene_padding() -> tuple[float, float]:
+    """Read LEAD and TAIL out of script.py rather than duplicating them.
+
+    The rendered scene length is the narration length plus LEAD and TAIL.
+    Copying those two numbers here would let them drift apart silently, so
+    the source of truth is parsed out of the scene script.
+    """
+    src = (VIDEO / "script.py").read_text(encoding="utf-8")
+    found = {}
+    for name in ("LEAD", "TAIL"):
+        m = re.search(rf"^{name}\s*=\s*([0-9.]+)", src, re.MULTILINE)
+        if m:
+            found[name] = float(m.group(1))
+    return found.get("LEAD", LEAD), found.get("TAIL", 0.25)
+
+
+def check_scenes(scene_files):
+    """Refuse to build from damaged, mixed or truncated scene renders.
+
+    The concat demuxer stream-copies, so a scene file that is truncated or
+    at a different resolution yields a corrupt deliverable rather than an
+    error - and the corruption only surfaces later, in the verifier or on
+    the client's screen. Check the inputs before spending minutes encoding.
+    """
+    problems = []
+    missing = [p.name for p in scene_files if not p.exists()]
+    if missing:
+        problems.append(f"missing scene renders: {missing}")
+        return _fail(problems)
+
+    expected = None
+    for p in scene_files:
+        try:
+            got = dims(p)
+        except (ValueError, IndexError):
+            problems.append(f"{p.name}: unreadable video stream")
+            continue
+        if expected is None:
+            expected = got
+        elif got != expected:
+            problems.append(
+                f"{p.name}: {got[0]}x{got[1]} does not match "
+                f"{expected[0]}x{expected[1]}")
+        d = safe_duration(p)
+        if d is None:
+            problems.append(f"{p.name}: unreadable duration - truncated or corrupt")
+        elif d <= 0.5:
+            problems.append(f"{p.name}: no playable frames ({d:.2f}s)")
+
+    # Every scene is padded to its narration plus LEAD and TAIL, so a scene
+    # shorter than that was cut off part-way through the render.
+    durations_path = VIDEO / "audio" / "durations.json"
+    if durations_path.exists():
+        durations = json.loads(durations_path.read_text(encoding="utf-8"))
+        lead, tail = scene_padding()
+        for p, scene in zip(scene_files, SCENES):
+            need = durations.get(scene["id"])
+            if need is None:
+                continue
+            floor = need + lead + tail - 0.05
+            d = safe_duration(p)
+            if d is None:
+                continue          # already reported above
+            if d < floor:
+                problems.append(
+                    f"{p.name}: {d:.2f}s is shorter than the "
+                    f"{floor:.2f}s its narration needs")
+
+    if problems:
+        _fail(problems)
+
+
+def _fail(problems):
+    for line in problems:
+        print(f"  - {line}")
+    raise SystemExit(
+        f"refusing to build: {len(problems)} scene problem(s). "
+        "Re-render the affected scenes and try again.")
 
 
 def stage_fonts():
@@ -178,9 +278,7 @@ def write_ass(path: Path, cues, width: int, height: int):
 def main():
     scene_dir = VIDEO / "media" / "videos" / "script" / QUALITY
     scene_files = [scene_dir / f"S{i:02d}.mp4" for i in range(1, len(SCENES) + 1)]
-    missing = [p.name for p in scene_files if not p.exists()]
-    if missing:
-        raise SystemExit(f"missing scene renders: {missing}")
+    check_scenes(scene_files)
 
     audio = VIDEO / "audio"
     for s in SCENES:

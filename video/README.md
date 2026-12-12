@@ -63,6 +63,31 @@ narration and sources reproduced the output byte-for-byte in size (8,399,980
 bytes) with identical verifier metrics — same ink coverage, same subtitle
 coverage, same audio levels. A changed deliverable means a changed input.
 
+### The build refuses damaged inputs
+
+The concat demuxer stream-copies, so a truncated or mismatched scene render
+produces a **corrupt** deliverable rather than an error — and the corruption
+only surfaces later, in the verifier or on the client's screen. `build.py`
+checks every scene before it spends minutes encoding:
+
+- the file exists;
+- every scene has the same resolution as the first (a stray 480p15 scene in
+  a 1080p30 set is caught here);
+- every scene has a readable, non-zero duration (a truncated render has *no*
+  duration, so `float('')` throws — the probe returns `None` instead);
+- every scene is at least as long as its narration plus the `LEAD` and `TAIL`
+  padding from `script.py`, so a render cut off part-way is caught.
+
+It prints what is wrong and stops:
+
+```
+  - S05.mp4: 854x480 does not match 1920x1080
+refusing to build: 1 scene problem(s). Re-render the affected scenes and try again.
+```
+
+`LEAD` and `TAIL` are parsed out of `script.py` rather than copied, so the
+two cannot drift apart.
+
 ## Things that will bite you
 
 - **`always_redraw` plus `FadeOut` is a trap.** Manim re-adds the redrawn
