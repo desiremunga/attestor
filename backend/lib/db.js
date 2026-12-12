@@ -595,14 +595,24 @@ export function addSpend(permitId, amount) {
   // which is what makes such an edit detectable.
   const row = db.prepare('SELECT spent, spend_cap, currency FROM permits WHERE id = ?').get(permitId);
   if (!row) return null;
+  const spendAfter = Number(row.spent);
+  const spendCap = Number(row.spend_cap);
+  // If the OBSERVED cost pushed the total past the cap, then the cap was
+  // breached. The spend is still recorded - it happened, and the receipt
+  // already refers to it - but the breach is stated in the chain instead of
+  // being left for a reader to infer from the numbers. This is the case
+  // where the node charged more than the operator declared, which is
+  // exactly what a spend cap exists to make visible.
+  const capExceeded = spendCap > 0 && spendAfter > spendCap;
   audit('permit.spend', 'attestor', {
     permitId,
     amount: Number(amount),
-    spendAfter: Number(row.spent),
-    spendCap: Number(row.spend_cap),
+    spendAfter,
+    spendCap,
     currency: row.currency ?? null,
+    capExceeded,
   });
-  return Number(row.spent);
+  return spendAfter;
 }
 
 // ---------------------------------------------------------------------------
@@ -854,14 +864,33 @@ export function listPriceDeclarations({ nodeLicence = null, aimSlot = null, endp
 }
 
 /**
+ * The DECLARED price for one exact node licence + slot + endpoint.
+ *
+ * The licence must match EXACTLY. A null licence matches NOTHING, because a
+ * receipt reconciled against some other node's declared price is worse than
+ * an unreconciled receipt: it would report that the price matched what was
+ * declared, about a node it never spoke to.
+ */
+export function latestDeclaredPrice({ nodeLicence, aimSlot, endpoint }) {
+  if (!nodeLicence) return null;
+  const rows = db
+    .prepare(
+      `SELECT * FROM price_declarations
+        WHERE node_licence = ? AND aim_slot = ? AND endpoint = ?
+        ORDER BY created_at DESC LIMIT 1`,
+    )
+    .all(nodeLicence, aimSlot, endpoint);
+  return rowToPriceDeclaration(rows[0] ?? null);
+}
+
+/**
  * Reconcile an observed price against the declared one.
  *
  * A tolerance of 0 by default: `price_per_outcome` is a declared price, and
  * charging more than the declaration is the thing this check exists to catch.
  */
 export function reconcilePrice({ nodeLicence, aimSlot, endpoint, observed, tolerancePct = 0 }) {
-  const declarations = listPriceDeclarations({ nodeLicence, aimSlot, endpoint });
-  const declared = declarations[0] ?? null;
+  const declared = latestDeclaredPrice({ nodeLicence, aimSlot, endpoint });
   if (!declared) {
     return {
       match: false,

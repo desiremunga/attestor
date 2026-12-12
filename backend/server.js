@@ -40,7 +40,7 @@ import {
   getDeployment, setDeployment, DEPLOYMENT_MODES,
   createPermit, getPermit, listPermits, revokePermit, checkPermit, addSpend,
   createOutcome, getOutcome, listOutcomes, verifyAttestation,
-  declarePrice, listPriceDeclarations, reconcilePrice,
+  declarePrice, listPriceDeclarations, latestDeclaredPrice, reconcilePrice,
   touchRetention, retentionSummary, retentionDetail,
   issueApiKey, verifyApiKey, revokeApiKey, listApiKeys, registerApiKey,
   findApiKeyByHash, checkpoint, DATA_DIR,
@@ -798,6 +798,33 @@ app.get('/api/outcomes/:id/verify', wrap(async (req, res) => {
  * different authority, and it does not exist here.
  */
 app.post('/api/call/aim', requireKey, wrap(async (req, res) => {
+  const permitId = str((req.body ?? {}).permitId, 'permitId', { max: 80 });
+  return withPermitLock(permitId, () => runAimCall(req, res));
+}));
+
+// ---------------------------------------------------------------------------
+// The spend cap is checked BEFORE the call and settled AFTER it, and the
+// node round-trip sits in between. Without serialising the two, two
+// concurrent calls on the same permit both read the same remaining
+// headroom, both pass the check, and both spend it - so the cumulative
+// spend can pass the cap that was supposed to stop it.
+//
+// This service is a single local process bound to loopback, so an
+// in-process lock is sufficient to make the check and the settlement
+// atomic with respect to one another. If this were ever run as several
+// processes against one database, the lock would have to move into the
+// database as a conditional UPDATE instead.
+const permitLocks = new Map();
+function withPermitLock(permitId, fn) {
+  const previous = permitLocks.get(permitId) ?? Promise.resolve();
+  // The stored promise never rejects, so one failed call does not poison
+  // the queue for the next one.
+  const next = previous.then(fn, fn);
+  permitLocks.set(permitId, next.then(() => {}, () => {}));
+  return next;
+}
+
+async function runAimCall(req, res) {
   const body = req.body ?? {};
   const permitId = str(body.permitId, 'permitId', { max: 80 });
 
@@ -828,10 +855,29 @@ app.post('/api/call/aim', requireKey, wrap(async (req, res) => {
   const payload = body.payload ?? {};
   const timeoutMs = num(body.timeoutMs ?? 15000, 'timeoutMs', { min: 1000, max: 120000 });
 
-  const check = checkPermit(permitId, { method, amount: 0 });
+  // WHAT IS THIS CALL AUTHORISED TO COST?
+  //
+  // The cap used to be checked with an amount of zero, which only asks "has
+  // this permit already gone over its cap?" - it never asked whether the
+  // call about to be made would cross it. The cap therefore only bit on a
+  // LATER call, never on the one that crossed it.
+  //
+  // The amount a call is authorised against is the DECLARED price for this
+  // exact node licence, slot and endpoint - the operator's own statement of
+  // what this endpoint should cost. It is the only figure known before the
+  // node is called, and it is the figure the permit was granted against.
+  // When there is no declaration there is no amount to test, so the cap
+  // cannot be enforced up front; that is reported rather than pretended
+  // away.
+  const declaredForCap = latestDeclaredPrice({ nodeLicence, aimSlot, endpoint });
+  const authorisedAmount = declaredForCap ? Number(declaredForCap.declaredPrice) : 0;
+
+  const check = checkPermit(permitId, { method, amount: authorisedAmount });
   if (!check.permitted) {
     const err = bad(
-      `Permit does not authorise this call: ${check.reason}.`,
+      check.reason === 'spend_cap_exceeded'
+        ? `Permit does not authorise this call: the declared price ${authorisedAmount} for ${endpoint} would take the cumulative spend past the cap of ${check.permit.spendCap}.`
+        : `Permit does not authorise this call: ${check.reason}.`,
       check.reason === 'not_found' ? 'NOT_FOUND' : 'PERMIT_DENIED',
       check.reason === 'not_found' ? 404 : 403,
     );
@@ -957,9 +1003,21 @@ app.post('/api/call/aim', requireKey, wrap(async (req, res) => {
       ? { required: true, paid: false, costData, nodeInfo, note: 'Attestor never pays. This is a price observation only.' }
       : null,
     reconciliation,
+    // How the spend cap was applied to THIS call, stated plainly. When there
+    // is no declared price there is no amount to test the cap against, and
+    // saying 'unlimited' would be a false reassurance.
+    spendCap: {
+      cap: check.permit.spendCap ?? 0,
+      declaredPrice: declaredForCap ? Number(declaredForCap.declaredPrice) : null,
+      authorisedAmount,
+      enforcedUpFront: Boolean(declaredForCap) && Number(check.permit.spendCap) > 0,
+      note: declaredForCap
+        ? 'The cap was tested against the declared price before the node was called.'
+        : 'No price has been declared for this node, slot and endpoint, so the cap could not be tested before the call. It was applied to the observed cost afterwards.',
+    },
     nodeStatus: status,
   });
-}));
+}
 
 function readCost(costData) {
   if (costData === null || costData === undefined) return null;
