@@ -20,6 +20,12 @@ duration and pads itself to exactly that length, so the words and the
 animations are locked together instead of being aligned by hand. Change a
 line of narration and the scene that carries it re-times itself.
 
+Scene 10 goes further: its beats are anchored to *word* timings, so each
+list item appears as the narration reaches it rather than all six landing
+in the first two seconds of a nineteen-second scene. `narration/word_times.py`
+captures those timings (see below), and `TimedScene.say("receipts")` returns
+the moment that word is spoken.
+
 `build.py` stitches the ten rendered scenes together, mixes the narration
 onto the video timeline, and burns the subtitles in.
 
@@ -32,6 +38,7 @@ frames, subtitle cue integrity, and audio levels.
 ```bash
 python -m venv .venv && .venv/Scripts/pip install manim edge-tts pillow numpy
 .venv/Scripts/python narration/generate.py
+.venv/Scripts/python narration/word_times.py 10_close
 .venv/Scripts/python -m manim -r 1920,1080 --fps 30 --media_dir ./media script.py \
     S01 S02 S03 S04 S05 S06 S07 S08 S09 S10
 .venv/Scripts/python build.py 1080p30
@@ -39,6 +46,34 @@ python -m venv .venv && .venv/Scripts/pip install manim edge-tts pillow numpy
 ```
 
 `build.py` writes `final.mp4` to the `video/` directory.
+
+### The closing credit
+
+The film ends on the written credit `By Desire Munga`, and the name is
+spoken as well as shown. `_credit_check.py` proves the credit is on screen
+in the *delivered* video rather than merely present in the source: it
+extracts the closing frames, correlates the glyph pixels against a
+reference render of that exact string, and checks the result against a
+control (the previous build, which had no credit) to prove the
+measurement is reading the text rather than the H.264 compression.
+
+### Word timings are captured separately from the narration
+
+The burned-in subtitles are sentence-level, which is too coarse to time a
+visual: a closing credit has to appear while the name is being spoken,
+and a sentence cue only says when the sentence starts. `word_times.py`
+asks the same TTS service for `WordBoundary` events instead of
+`SentenceBoundary` events, so it is a second request for the same text and
+the two could in principle disagree. They are checked against each other -
+the first word of every SRT sentence must land on that cue's start time -
+so a non-deterministic service fails loudly instead of anchoring the
+visuals to the wrong moments.
+
+Each entry also records the SHA-256 of the narration it was captured from.
+A re-worded scene would otherwise keep its old timings and the visuals
+would drift onto the wrong words, silently: the timings still parse, the
+scene still renders, the verifier still passes. `script.py` compares the
+hashes at import time and refuses to render a stale entry.
 
 ### A draft build will not overwrite the production deliverable
 
@@ -107,6 +142,27 @@ The tmp file lives under `_build/`, which is already gitignored.
 
 ## Things that will bite you
 
+- **A stale Manim cache can shorten a scene.** Manim caches rendered
+  animations as partial movie files, keyed by a hash of the animation.
+  Change anything the hash does not cover - the *timing* of a wait, for
+  instance - and the cached segment is reused anyway, so the scene comes
+  out shorter than the code asked for. The symptom is a build that
+  refuses to run:
+
+  ```
+    - S10.mp4: 19.17s is shorter than the 19.29s its narration needs
+  ```
+
+  which is `build.py` doing its job, but the underlying fix is to clear
+  the cache for the affected scene and re-render it:
+
+  ```bash
+  rm -rf media/videos/script/1080p30/partial_movie_files/S10
+  python -m manim -r 1920,1080 --fps 30 --media_dir ./media script.py S10
+  ```
+
+  A scene that re-renders to a *different* length than it did before is
+  the cache, not the code.
 - **`always_redraw` plus `FadeOut` is a trap.** Manim re-adds the redrawn
   mobject every frame, so fading one out grows the scene list without
   bound. Use discrete elements instead of a live counter.

@@ -14,7 +14,9 @@ that a formula would otherwise do.
 Render:
   python -m manim -qh --fps 30 script.py S01 S02 S03 S04 S05 S06 S07 S08 S09 S10
 """
+import hashlib
 import json
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -41,6 +43,50 @@ MONO = "Consolas"
 
 VIDEO = Path(__file__).resolve().parent
 DURATIONS = json.loads((VIDEO / "audio" / "durations.json").read_text())
+
+# Word-level timings, where they have been captured. A scene's beats are
+# anchored to the moment the word is spoken, so a visual cannot drift
+# away from the voice that introduces it. See narration/word_times.py.
+#
+# Each entry records the hash of the narration text it was captured
+# from. A re-worded scene keeps its old timings otherwise, and the
+# visuals would then be anchored to the wrong moments - silently, because
+# the timings still parse and still look plausible. The hash turns that
+# into a loud failure at render time.
+_WORDS_PATH = VIDEO / "audio" / "words.json"
+WORDS = json.loads(_WORDS_PATH.read_text()) if _WORDS_PATH.exists() else {}
+
+
+def _check_word_timings_are_current():
+    """Refuse to render with word timings captured from older narration.
+
+    The timings anchor a visual to the moment a word is spoken. If the
+    narration was edited after they were captured, the anchor points at
+    the wrong moment and the video is wrong in a way nothing else
+    catches: the timings parse, the scene renders, the verifier passes,
+    and the picture and the voice simply do not match.
+
+    The hash stored alongside each entry is the fingerprint of the text
+    those timings came from, so the comparison is exact.
+    """
+    if not WORDS:
+        return
+    sys.path.insert(0, str(VIDEO / "narration"))
+    from narration_copy import SCENES
+
+    for scene in SCENES:
+        entry = WORDS.get(scene["id"])
+        if not entry:
+            continue
+        expected = hashlib.sha256(scene["text"].encode("utf-8")).hexdigest()
+        if entry.get("sha256") != expected:
+            raise SystemExit(
+                f"[{scene['id']}] the word timings were captured from an "
+                f"older version of this scene's narration. Re-run: "
+                f"python narration/word_times.py {scene['id']}")
+
+
+_check_word_timings_are_current()
 
 # Every scene runs its narration plus a short lead-in and tail, so the
 # narration never starts on the same frame as a hard cut.
@@ -179,6 +225,40 @@ class TimedScene(Scene):
 
     def target(self):
         return DURATIONS[self.SCENE_ID] + LEAD + TAIL
+
+    def wait_until(self, t: float):
+        """Hold the frame until scene-local time `t`.
+
+        A scene's narration runs for its whole length, but a scene's
+        animations do not have to fill it. When the visuals finish early
+        the remainder is silence, and a closing line that appears while
+        something else is still being said reads as a mistake. Anchoring
+        the late beats to the moment their words are spoken keeps the
+        picture and the voice together.
+        """
+        remaining = t - self.time
+        if remaining > 0:
+            self.wait(remaining)
+
+    def say(self, word: str) -> float:
+        """The scene-local time at which `word` is spoken.
+
+        Anchors a visual to the voice that introduces it. The word
+        timings are relative to the narration track, and the narration
+        starts LEAD seconds into the scene, so the scene-local time is
+        the word offset plus that lead-in.
+        """
+        entry = WORDS.get(self.SCENE_ID)
+        if not entry:
+            raise SystemExit(
+                f"[{self.SCENE_ID}] no captured word timings. Run: "
+                f"python narration/word_times.py {self.SCENE_ID}")
+        words = entry["words"]
+        if word not in words:
+            raise SystemExit(
+                f"[{self.SCENE_ID}] no captured timing for {word!r}. Run: "
+                f"python narration/word_times.py {self.SCENE_ID}")
+        return words[word] + LEAD
 
     def pad(self):
         remaining = self.target() - self.time
@@ -831,9 +911,19 @@ class S10(TimedScene):
         left.arrange(DOWN, buff=0.42, aligned_edge=LEFT).move_to(LEFT * 3.55 + UP * 0.55)
         right.arrange(DOWN, buff=0.42, aligned_edge=LEFT).move_to(RIGHT * 3.55 + UP * 0.55)
 
-        self.play(FadeIn(left, lag_ratio=0.18), run_time=1.1)
-        self.play(FadeIn(right, lag_ratio=0.18), run_time=1.1)
-        self.wait(0.8)
+        # Each list item appears as the narration reaches it, rather than
+        # all six landing in the first two seconds of a nineteen-second
+        # scene. The left column tracks the first half of the list and
+        # the right column the second.
+        rows_left = list(left)
+        rows_right = list(right)
+        anchors = ["Permits", "receipts", "reconciliation",
+                   "chain", "modes", "tools"]
+        rows = rows_left + rows_right
+        for row, anchor in zip(rows, anchors):
+            self.wait_until(self.say(anchor) - 0.35)
+            self.play(FadeIn(row, shift=UP * 0.08), run_time=0.5)
+            self.wait(0.12)
 
         badge_txt = txt("308 automated checks passing", 20, NODE, BOLD)
         badge = VGroup(
@@ -842,12 +932,39 @@ class S10(TimedScene):
                              fill_color=NODE, fill_opacity=0.12),
             badge_txt,
         ).move_to(DOWN * 1.55)
+        self.wait_until(self.say("checks") - 0.4)
         self.play(FadeIn(badge, scale=0.92), run_time=0.7)
-        self.wait(0.8)
 
         line = txt("it only makes the transaction provable", 30, BUYER, BOLD).move_to(DOWN * 2.65)
+        self.wait_until(self.say("provable") - 0.45)
         self.play(FadeIn(line, shift=UP * 0.15), run_time=0.8)
-        self.wait(1.5)
+
+        # The closing credit. The problem-first cut ends the same way:
+        # the name is spoken, then written on screen. Here it replaces
+        # the list rather than joining it, because the credit has to be
+        # the last thing on the frame.
+        #
+        # The rows are faded out one by one: each was added to the scene
+        # as its own mobject, so fading the parent groups would leave
+        # the children on screen.
+        #
+        # The fade starts once the closing line has been said, so the
+        # credit resolves as the name is spoken rather than over it.
+        self.wait_until(self.say("provable") + 0.5)
+        self.play(*[FadeOut(r) for r in rows],
+                  FadeOut(head), FadeOut(badge), FadeOut(line), run_time=0.5)
+
+        credit = txt("By Desire Munga", 44, TEXT, BOLD).move_to(UP * 0.35)
+        self.play(FadeIn(credit, shift=UP * 0.12), run_time=0.8)
+
+        rule = Line(LEFT * 1.9, RIGHT * 1.9, stroke_color=BORDER, stroke_width=2)
+        rule.next_to(credit, DOWN, buff=0.5)
+        self.play(Create(rule), run_time=0.4)
+
+        sig = txt("attestor - the authority and attestation plane for AI agents",
+                  15, MUTED).next_to(rule, DOWN, buff=0.34)
+        self.play(FadeIn(sig), run_time=0.5)
+        self.wait(0.05)
 
     @staticmethod
     def _row(s):

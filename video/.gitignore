@@ -16,6 +16,20 @@ __pycache__/
 audio/*.mp3
 audio/*.srt
 audio/durations.json
+audio/words.json
 final.mp4
 final-*.mp4
 final*.mp4.quality
+
+# Scratch files written by the pixel-proof helpers (_badge_check.py,
+# _row_check.py, _credit_check.py). They render a reference frame and
+# compare it against the delivered video, so they write probes and
+# extracted frames next to the scripts.
+_cmp/
+_creditframes/
+_ref_*.png
+_rowref_*.png
+_credit_ref.png
+_badge_probe.py
+_row_probe.py
+_credit_probe.py
