@@ -152,9 +152,44 @@ CREATE INDEX IF NOT EXISTS idx_permits_agent ON permits(agent_id);
 CREATE INDEX IF NOT EXISTS idx_outcomes_agent ON outcomes(agent_id);
 CREATE INDEX IF NOT EXISTS idx_outcomes_permit ON outcomes(permit_id);
 CREATE INDEX IF NOT EXISTS idx_prices_key ON price_declarations(node_licence, aim_slot, endpoint);
+
+-- THE HEAD OF THE CHAIN IS ANCHORED OUTSIDE THE CHAIN.
+--
+-- A hash chain proves that no EARLIER row was edited. It cannot, on its own,
+-- prove that no LATER row was DELETED: deleting the tail leaves a shorter
+-- chain whose links all still verify, and rewriting every row from the
+-- beginning leaves a chain that verifies perfectly.
+--
+-- So the head of the chain - the number of entries and the hash of the last
+-- one - is recorded here, in a table the chain does not contain. The re-walk
+-- compares what it finds against this anchor, so a truncated or fully
+-- rewritten chain is reported as broken instead of as healthy.
+--
+-- The anchor is written in the SAME transaction as the row it describes, so
+-- the two can never disagree about a legitimate write.
+CREATE TABLE IF NOT EXISTS audit_anchor (
+  id          INTEGER PRIMARY KEY CHECK (id = 1),
+  entries     INTEGER NOT NULL,
+  head_hash   TEXT NOT NULL,
+  updated_at  TEXT NOT NULL
+);
 `;
 
 db.exec(SCHEMA);
+
+// ONE ROW PER SECRET.
+//
+// The key store is the authorisation list, so two rows carrying the same
+// key hash are two live copies of one credential. The unique index makes
+// that impossible. It is created separately, and defensively, because a
+// database created before this constraint may already hold duplicates - in
+// that case the index is skipped and the duplicate registration path above
+// keeps new writes clean.
+try {
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_api_keys_hash ON api_keys(key_hash);');
+} catch {
+  // Pre-existing duplicates: the register path refuses to add another.
+}
 
 // ---------------------------------------------------------------------------
 // Identity
@@ -192,10 +227,34 @@ export function loadIdentity() {
         const seed = Buffer.from(parsed.privateKey, 'base64');
         if (seed.length === 32) {
           const privateKey = keyObjectFromSeed(seed);
+          // THE PUBLISHED PUBLIC KEY IS DERIVED FROM THE PRIVATE KEY.
+          //
+          // The identity file also carries a public key, and it used to be
+          // published verbatim. If that field did not match the seed beside
+          // it, the service would sign with one key and advertise another -
+          // every receipt it produced would look forged. The key is derived
+          // from the seed, and the stored copy is only a record of it.
+          const derived = crypto
+            .createPublicKey(privateKey)
+            .export({ type: 'spki', format: 'der' })
+            .toString('base64');
+          if (parsed.publicKey !== derived) {
+            // Keep the file honest: rewrite the mismatched public key so
+            // the record on disk matches the key actually in use.
+            try {
+              fs.writeFileSync(
+                IDENTITY_FILE,
+                `${JSON.stringify({ ...parsed, publicKey: derived }, null, 2)}\n`,
+                'utf8',
+              );
+            } catch {
+              // The derived key is still the one that is used.
+            }
+          }
           return {
             privateKey: seed,
             privateKeyObject: privateKey,
-            publicKeyB64: parsed.publicKey,
+            publicKeyB64: derived,
             generated: false,
           };
         }
@@ -272,6 +331,14 @@ export function sha256(value) {
 
 /** Deterministic JSON: keys sorted, so the same object always hashes the same. */
 export function canonicalJson(value) {
+  // UNDEFINED IS NOT A JSON VALUE.
+  //
+  // JSON.stringify(undefined) returns undefined, NOT the string 'undefined'.
+  // Interpolating that into a template literal produced the text
+  // "undefined" inside the audit detail - which is not valid JSON, so the
+  // detail column held unparseable text and the row could not be read back.
+  // An absent value is canonically null.
+  if (value === undefined) return 'null';
   if (value === null || typeof value !== 'object') return JSON.stringify(value);
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
   const keys = Object.keys(value).sort();
@@ -293,14 +360,41 @@ function lastChainRow() {
  * content hashes: changing entry N invalidates N+1, N+2, ... every one.
  */
 export function audit(action, actor, detail = {}) {
-  const prev = lastChainRow();
-  const prevHash = prev ? prev.hash : 'genesis';
+  // THE APPEND IS ONE TRANSACTION.
+  //
+  // Reading the last row and inserting the next one are two statements, and
+  // between them another writer can read the same previous hash and append
+  // its own row - which forks the chain: two rows share a prev_hash and the
+  // walk breaks at a point where nothing was actually tampered with. An
+  // IMMEDIATE transaction takes the write lock before the read, so the
+  // previous hash and the insert that depends on it are one atomic step.
+  //
+  // The anchor is written in the same transaction, so the anchor can never
+  // describe a row that was not committed.
   const ts = nowIso();
   const detailJson = canonicalJson(detail);
-  const hash = sha256(`${prevHash}\n${ts}\n${action}\n${actor}\n${detailJson}`);
-  db.prepare(
-    'INSERT INTO audit (ts, action, actor, detail, prev_hash, hash) VALUES (?, ?, ?, ?, ?, ?)',
-  ).run(ts, action, actor, detailJson, prevHash, hash);
+  let hash = null;
+  let prevHash = 'genesis';
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const prev = lastChainRow();
+    prevHash = prev ? prev.hash : 'genesis';
+    hash = sha256(`${prevHash}\n${ts}\n${action}\n${actor}\n${detailJson}`);
+    db.prepare(
+      'INSERT INTO audit (ts, action, actor, detail, prev_hash, hash) VALUES (?, ?, ?, ?, ?, ?)',
+    ).run(ts, action, actor, detailJson, prevHash, hash);
+    const entries = db.prepare('SELECT COUNT(*) n FROM audit').get().n;
+    db.prepare(
+      `INSERT INTO audit_anchor (id, entries, head_hash, updated_at) VALUES (1, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET entries = excluded.entries,
+                                    head_hash = excluded.head_hash,
+                                    updated_at = excluded.updated_at`,
+    ).run(entries, hash, ts);
+    db.exec('COMMIT');
+  } catch (err) {
+    try { db.exec('ROLLBACK'); } catch { /* the transaction was already closed */ }
+    throw err;
+  }
   // Fold the write into the main database file immediately.
   //
   // Every mutation in Attestor passes through this function, so this is the
@@ -327,9 +421,39 @@ export function verifyChain() {
       `${prevHash}\n${row.ts}\n${row.action}\n${row.actor}\n${row.detail}`,
     );
     if (row.prev_hash !== prevHash || row.hash !== expected) {
-      return { ok: false, entries: rows.length, brokenAt: row.seq };
+      return { ok: false, entries: rows.length, brokenAt: row.seq, reason: 'row_altered' };
     }
     prevHash = row.hash;
+  }
+  // THE ANCHOR CATCHES WHAT THE WALK CANNOT.
+  //
+  // Every link above verified, and the chain can still be wrong: rows
+  // deleted from the END leave a shorter chain that verifies perfectly, and
+  // a chain rewritten from the beginning verifies perfectly too. The anchor
+  // records how many entries there were and what the last hash was; if the
+  // walk disagrees with it, something was removed or replaced.
+  const anchor = db.prepare('SELECT entries, head_hash FROM audit_anchor WHERE id = 1').get();
+  if (anchor) {
+    if (Number(anchor.entries) !== rows.length) {
+      return {
+        ok: false,
+        entries: rows.length,
+        brokenAt: null,
+        reason: 'chain_truncated',
+        expectedEntries: Number(anchor.entries),
+        actualEntries: rows.length,
+      };
+    }
+    if (anchor.head_hash !== prevHash) {
+      return {
+        ok: false,
+        entries: rows.length,
+        brokenAt: null,
+        reason: 'chain_rewritten',
+        expectedHead: anchor.head_hash,
+        actualHead: prevHash,
+      };
+    }
   }
   return { ok: true, entries: rows.length, head: prevHash };
 }
@@ -481,6 +605,26 @@ function rowToPermit(row) {
 }
 
 export function createPermit(input) {
+  // THE PARENT MUST EXIST.
+  //
+  // The API checks that the agent exists before issuing a permit, but the
+  // storage layer accepted an agent id that was never registered - so a
+  // permit could name an authority that does not exist.
+  if (!getAgent(input.agentId)) {
+    throw new Error(`No agent "${input.agentId}".`);
+  }
+  // THE LIFECYCLE FIELDS ARE CHECKED BEFORE THEY ARE STORED.
+  //
+  // A permit with a broken expiry timestamp or a negative cap is stored as
+  // written and then read back as "no cap" and "never expires". The API
+  // validates these too; this is the storage-level backstop.
+  const cap = Number(input.spendCap ?? 0);
+  if (!Number.isFinite(cap) || cap < 0) {
+    throw new Error('A spend cap must be zero or more.');
+  }
+  if (!Number.isFinite(Date.parse(input.expiryAt))) {
+    throw new Error('A permit expiry must be a readable date.');
+  }
   const id = newId('prm');
   const issuedAt = nowIso();
   const scope = JSON.stringify(input.scope ?? ['read']);
@@ -531,14 +675,20 @@ export function getPermit(id) {
   return rowToPermit(db.prepare('SELECT * FROM permits WHERE id = ?').get(id));
 }
 
-export function listPermits({ agentId = null, status = null } = {}) {
+export function listPermits({ agentId = null, status = null, limit = 200 } = {}) {
   const clauses = [];
   const params = [];
-  if (agentId) { clauses.push('agent_id = ?'); params.push(agentId); }
-  if (status) { clauses.push('status = ?'); params.push(status); }
+  // AN EMPTY FILTER IS A FILTER.
+  //
+  // `if (agentId)` treated an empty string as "no filter at all", so a
+  // caller who asked for agent '' got EVERY permit. The presence check is
+  // now explicit, so an empty value filters for the empty value.
+  if (agentId !== null && agentId !== undefined) { clauses.push('agent_id = ?'); params.push(agentId); }
+  if (status !== null && status !== undefined) { clauses.push('status = ?'); params.push(status); }
   const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+  params.push(limit);
   return db
-    .prepare(`SELECT * FROM permits ${where} ORDER BY issued_at DESC`)
+    .prepare(`SELECT * FROM permits ${where} ORDER BY issued_at DESC LIMIT ?`)
     .all(...params)
     .map(rowToPermit);
 }
@@ -597,8 +747,26 @@ export function checkPermit(id, { method = 'GET', amount = 0, aimSlot = null, en
       remaining: remainingOf(permit),
     };
   }
-  if (Date.parse(permit.expiryAt) <= Date.now()) {
+  // AN UNREADABLE EXPIRY IS AN EXPIRED PERMIT.
+  //
+  // Date.parse returns NaN for a date it cannot read, and every comparison
+  // with NaN is false - so a permit with a broken expiry timestamp looked
+  // like it had NOT expired, and stayed live forever.
+  const expiry = Date.parse(permit.expiryAt);
+  if (!Number.isFinite(expiry)) {
+    return { permitted: false, reason: 'invalid_expiry', permit, spent: permit.spent, remaining: remainingOf(permit) };
+  }
+  if (expiry <= Date.now()) {
     return { permitted: false, reason: 'expired', permit, spent: permit.spent, remaining: remainingOf(permit) };
+  }
+  // A CAP THAT IS NOT A NUMBER IS NOT AN UNLIMITED PERMIT.
+  //
+  // The cap is tested with `spendCap > 0`, so a negative or broken cap
+  // reads as "no cap at all" - the opposite of what a broken value should
+  // mean. It denies instead.
+  const cap = Number(permit.spendCap);
+  if (!Number.isFinite(cap) || cap < 0) {
+    return { permitted: false, reason: 'invalid_permit', permit, spent: permit.spent, remaining: null };
   }
   if (permit.spendCap > 0 && permit.spent + amount > permit.spendCap) {
     return {
@@ -610,22 +778,23 @@ export function checkPermit(id, { method = 'GET', amount = 0, aimSlot = null, en
     };
   }
   const scope = permit.scope ?? [];
-  // A permit's scope is a list of CAPABILITIES it grants. A GET needs
-  // 'read'; anything else needs 'write'. A scope of ['read'] does NOT grant
-  // writes - the grant is the intersection of what is listed and what the
-  // action needs, never the union.
+  // A SCOPE GRANTS WHAT IT NAMES, AND NOTHING ELSE.
   //
-  // The scope may also name a capability directly ('predict', 'call'), in
-  // which case it grants everything: those are ACTION scopes, not verb
-  // scopes. So a scope is treated as read/write-verb-scoped only when it
-  // contains nothing but verb names.
+  // A GET needs 'read'; anything else needs 'write'. A scope of ['read']
+  // does NOT grant writes.
+  //
+  // The old rule was "a scope containing a non-verb entry grants
+  // EVERYTHING". That made one unrecognised entry - a typo, or any unknown
+  // word - silently widen a read-only permit into a full-access one, and an
+  // EMPTY scope granted everything as well. The grant is now explicit: the
+  // verb the action needs, or a known action capability. An entry nobody
+  // recognises grants nothing at all.
+  const ACTION_CAPABILITIES = new Set(['predict', 'call']);
+  const wanted = method === 'GET' || method === 'HEAD' ? 'read' : 'write';
   const verbs = scope.filter((s) => s === 'read' || s === 'write');
-  const isVerbScoped = verbs.length > 0 && verbs.length === scope.length;
-  if (isVerbScoped) {
-    const wanted = method === 'GET' || method === 'HEAD' ? 'read' : 'write';
-    if (!verbs.includes(wanted)) {
-      return { permitted: false, reason: 'scope_mismatch', permit, spent: permit.spent, remaining: remainingOf(permit) };
-    }
+  const hasAction = scope.some((s) => ACTION_CAPABILITIES.has(s));
+  if (!verbs.includes(wanted) && !(wanted === 'write' && hasAction)) {
+    return { permitted: false, reason: 'scope_mismatch', permit, spent: permit.spent, remaining: remainingOf(permit) };
   }
   return { permitted: true, reason: 'granted', permit, spent: permit.spent, remaining: remainingOf(permit) };
 }
@@ -635,9 +804,41 @@ function remainingOf(permit) {
   return Math.max(0, permit.spendCap - permit.spent);
 }
 
-export function addSpend(permitId, amount) {
-  if (!amount) return null;
-  db.prepare('UPDATE permits SET spent = spent + ? WHERE id = ?').run(amount, permitId);
+export function addSpend(permitId, amount, { recordBreach = false } = {}) {
+  // THE AMOUNT MUST BE A REAL, NON-NEGATIVE NUMBER.
+  //
+  // A negative amount would LOWER the cumulative spend, handing the permit
+  // headroom back, and a non-finite amount would poison the running total.
+  // The counter is a cache of what the chain already implies, so it may
+  // only move FORWARD, by a real number.
+  const value = Number(amount);
+  if (!Number.isFinite(value) || value < 0) {
+    throw new Error('A spend amount must be a finite number of zero or more.');
+  }
+  if (value === 0) return null;
+  // THE CAP IS ENFORCED HERE, AT THE STORAGE LAYER.
+  //
+  // The cap was only tested in the HTTP path, before the node was called.
+  // Any other caller of this function - or a change to the route that
+  // forgot the pre-check - could push the running total past the cap, and
+  // the counter would simply record the overspend as if it were fine.
+  //
+  // A caller that is recording a cost that ALREADY happened - the node
+  // charged more than the operator declared - says so explicitly with
+  // recordBreach. That call is recorded and flagged in the chain; it is
+  // not a authorisation, it is a record of a breach.
+  const before = db.prepare('SELECT spent, spend_cap FROM permits WHERE id = ?').get(permitId);
+  if (!before) throw new Error(`No permit "${permitId}".`);
+  const cap = Number(before.spend_cap);
+  if (!Number.isFinite(cap) || cap < 0) {
+    throw new Error('The permit carries an unusable spend cap.');
+  }
+  if (cap > 0 && Number(before.spent) + value > cap && !recordBreach) {
+    throw new Error(
+      `Adding ${value} would take the spend past the cap of ${cap}.`,
+    );
+  }
+  db.prepare('UPDATE permits SET spent = spent + ? WHERE id = ?').run(value, permitId);
   // The running total moved, so the chain has to say so.
   //
   // The spend counter is a denormalised cache of what the chain already
@@ -658,7 +859,7 @@ export function addSpend(permitId, amount) {
   const capExceeded = spendCap > 0 && spendAfter > spendCap;
   audit('permit.spend', 'attestor', {
     permitId,
-    amount: Number(amount),
+    amount: value,
     spendAfter,
     spendCap,
     currency: row.currency ?? null,
@@ -673,7 +874,7 @@ export function addSpend(permitId, amount) {
 
 function rowToOutcome(row) {
   if (!row) return null;
-  return {
+  const outcome = {
     id: row.id,
     agentId: row.agent_id,
     permitId: row.permit_id,
@@ -693,6 +894,30 @@ function rowToOutcome(row) {
     createdAt: row.created_at,
     chainHash: row.chain_hash,
   };
+  // THE API OWNS THE PRICE VERDICT.
+  //
+  // The price status of a receipt is not a display detail - it depends on
+  // the tolerance the operator declared and on the LATEST declaration for
+  // that node, slot and endpoint. The add-on used to recompute it locally
+  // and could disagree with the service. The verdict is computed here,
+  // with the service's own reconciliation, and published on the row.
+  // The verdict is derived from the prices RECORDED ON THIS RECEIPT, not
+  // from the current declaration: an operator who changes a declared price
+  // later must not silently relabel an old receipt. The tolerance is the
+  // one the service reconciled with (zero), so this is the same verdict
+  // the call produced at the time.
+  const declaredOnRecord = outcome.priceDeclared;
+  const observedOnRecord = outcome.priceCharged;
+  if (declaredOnRecord === null || declaredOnRecord === undefined
+      || observedOnRecord === null || observedOnRecord === undefined) {
+    outcome.priceStatus = 'unverified';
+  } else {
+    const deltaOnRecord = Number(observedOnRecord) - Number(declaredOnRecord);
+    if (Math.abs(deltaOnRecord) <= 0) outcome.priceStatus = 'match';
+    else if (deltaOnRecord > 0) outcome.priceStatus = 'overcharge';
+    else outcome.priceStatus = 'undercharge';
+  }
+  return outcome;
 }
 
 /**
@@ -749,7 +974,7 @@ export function signPayload(payload, identity) {
  * three different failures and a verifier that collapses them hides the one
  * that matters.
  */
-export function verifyAttestation(attestation) {
+export function verifyAttestation(attestation, { expectedSigner = null } = {}) {
   if (!attestation || !attestation.payload || !attestation.signature) {
     return { valid: false, reason: 'malformed', signer: null };
   }
@@ -768,6 +993,16 @@ export function verifyAttestation(attestation) {
     return { valid: false, reason: 'unknown_signer', signer };
   }
   if (!ok) return { valid: false, reason: 'signature_mismatch', signer };
+  // THE SIGNER MUST BE THE ONE THE CALLER EXPECTED.
+  //
+  // A signature verifies against the key carried inside the payload, so a
+  // payload signed by anybody verifies against anybody's key. When the
+  // caller knows which signer should have produced this receipt - the
+  // service identity that signed it - a different signer is a failure, not
+  // a valid signature by an unknown party.
+  if (expectedSigner && signer !== expectedSigner) {
+    return { valid: false, reason: 'signer_mismatch', signer };
+  }
   const chain = verifyChain();
   if (!chain.ok) return { valid: false, reason: 'chain_broken', signer };
   // A VALID signature tells you the witness signed the claim. It does not
@@ -775,6 +1010,21 @@ export function verifyAttestation(attestation) {
   // buyer-side observation and a node-side self-attestation are not the
   // same kind of evidence even when both signatures check out.
   const witness = payload.witness ?? { mode: 'buyer', nodeLicence: null, declared: false };
+  // THE WITNESS DECLARATION MUST MAKE SENSE ON ITS OWN.
+  //
+  // The witness block travels inside the signed payload, so it is
+  // authentic - but it could still be nonsense: a 'node' witness that
+  // names no node, or a mode that is neither side. A receipt that claims
+  // to be a node's own attestation without saying which node is not
+  // evidence about any node, so it is reported as invalid rather than
+  // valid.
+  const witnessMode = witness?.mode ?? null;
+  if (witnessMode !== 'buyer' && witnessMode !== 'node') {
+    return { valid: false, reason: 'invalid_witness', signer };
+  }
+  if (witnessMode === 'node' && !witness.nodeLicence) {
+    return { valid: false, reason: 'invalid_witness', signer };
+  }
   return {
     valid: true,
     reason: 'valid',
@@ -788,6 +1038,21 @@ export function verifyAttestation(attestation) {
 }
 
 export function createOutcome(input, identity) {
+  // THE PARENT MUST EXIST.
+  //
+  // A receipt that names an agent, or a permit, that was never created is
+  // evidence about nothing. The API checks this too; the storage layer is
+  // the backstop.
+  if (!getAgent(input.agentId)) {
+    throw new Error(`No agent "${input.agentId}".`);
+  }
+  if (input.permitId) {
+    const permit = getPermit(input.permitId);
+    if (!permit) throw new Error(`No permit "${input.permitId}".`);
+    if (permit.agentId !== input.agentId) {
+      throw new Error(`Permit ${input.permitId} was issued to agent ${permit.agentId}, not ${input.agentId}.`);
+    }
+  }
   const id = newId('out');
   const createdAt = nowIso();
   // WHO IS WITNESSING. The deployment role travels with the receipt, so a
@@ -860,9 +1125,9 @@ export function getOutcome(id) {
 export function listOutcomes({ agentId = null, permitId = null, nodeLicence = null, limit = 200 } = {}) {
   const clauses = [];
   const params = [];
-  if (agentId) { clauses.push('agent_id = ?'); params.push(agentId); }
-  if (permitId) { clauses.push('permit_id = ?'); params.push(permitId); }
-  if (nodeLicence) { clauses.push('node_licence = ?'); params.push(nodeLicence); }
+  if (agentId !== null && agentId !== undefined) { clauses.push('agent_id = ?'); params.push(agentId); }
+  if (permitId !== null && permitId !== undefined) { clauses.push('permit_id = ?'); params.push(permitId); }
+  if (nodeLicence !== null && nodeLicence !== undefined) { clauses.push('node_licence = ?'); params.push(nodeLicence); }
   const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
   params.push(limit);
   return db
@@ -951,6 +1216,9 @@ export function reconcilePrice({ nodeLicence, aimSlot, endpoint, observed, toler
       currency: null,
       tolerancePct,
       status: 'unverified',
+      delta: null,
+      deltaPct: null,
+      note: 'No declared price exists for this node licence, slot and endpoint, so nothing was compared.',
     };
   }
   if (observed === null || observed === undefined) {
@@ -961,6 +1229,9 @@ export function reconcilePrice({ nodeLicence, aimSlot, endpoint, observed, toler
       currency: declared.currency,
       tolerancePct,
       status: 'unverified',
+      delta: null,
+      deltaPct: null,
+      note: 'No price was observed, so nothing was compared.',
     };
   }
   const tolerance = declared.declaredPrice * (tolerancePct / 100);
@@ -976,6 +1247,10 @@ export function reconcilePrice({ nodeLicence, aimSlot, endpoint, observed, toler
     currency: declared.currency,
     tolerancePct,
     status,
+    // THE DIFFERENCE IS REPORTED, NOT LEFT FOR THE READER TO RECOMPUTE.
+    delta,
+    deltaPct: declared.declaredPrice > 0 ? (delta / declared.declaredPrice) * 100 : null,
+    note: 'The delta is observed minus declared, in the declared currency.',
   };
 }
 
@@ -1003,7 +1278,18 @@ export function touchRetention(installId, userRef = null) {
     db.prepare('UPDATE retention SET last_seen_at = ?, active_days = ?, user_ref = COALESCE(?, user_ref) WHERE install_id = ?')
       .run(nowIso(), activeDays, userRef, installId);
   }
-  return retentionDetail(installId);
+  const detail = retentionDetail(installId);
+  // THE HEARTBEAT IS A MUTATION, SO IT IS IN THE CHAIN.
+  //
+  // Retention state is evidence of continued use of the product, and every
+  // other mutation in this service creates an audit entry. A heartbeat that
+  // changed rows without a chain entry would leave a gap an auditor could
+  // read as "nothing happened here".
+  audit('retention.heartbeat', 'attestor', {
+    installId,
+    activeDays: detail?.activeDays ?? null,
+  });
+  return detail;
 }
 
 export function retentionDetail(installId) {
@@ -1073,6 +1359,15 @@ export function issueApiKey(label) {
  * table as every other credential.
  */
 export function registerApiKey(label, secret) {
+  // THE SAME SECRET GETS ONE ROW.
+  //
+  // Two rows with the same key hash are two live copies of one credential:
+  // revoking one of them leaves the other working. The row that already
+  // holds this secret is returned instead of a second one being inserted.
+  const existing = findApiKeyByHash(secret);
+  if (existing) {
+    return { id: existing.id, key: secret, prefix: secret.slice(0, 12), label, createdAt: nowIso(), existing: true };
+  }
   const id = newId('key');
   const prefix = secret.slice(0, 12);
   db.prepare(

@@ -199,7 +199,8 @@
         </div>
       </div>
       <p class="denominator">
-        Scoped authority held by agents: slot, endpoint, scope, expiry and spend cap.
+        Scoped authority held by agents: slot, endpoint, scope, expiry and, where set, a spend cap
+        (0 = unlimited).
       </p>
 
       <div class="kpis" id="permits-kpis"></div>
@@ -209,7 +210,7 @@
       <div class="split">
         <div class="card">
           <h4>Issue a permit</h4>
-          <p class="denominator">A permit grants one agent authority over one endpoint, bounded by scope, expiry and spend cap.</p>
+          <p class="denominator">A permit grants one agent authority over one endpoint, bounded by scope and expiry and, where set, a spend cap (0 = unlimited).</p>
           <div class="form-grid">
             <label>Agent
               <select id="permit-agent"></select>
@@ -224,7 +225,10 @@
               <input id="permit-expiry" type="datetime-local" />
             </label>
             <label>Spend cap
-              <input id="permit-cap" type="number" min="0" step="0.0001" value="0" />
+              <input id="permit-cap" type="number" min="0" step="0.0001" value="" placeholder="amount" />
+              <span class="scope-box">
+                <label class="check"><input id="permit-cap-unlimited" type="checkbox" /> unlimited (no cap)</label>
+              </span>
             </label>
             <label>Currency
               <input id="permit-currency" type="text" value="USDC" />
@@ -285,8 +289,9 @@
         </div>
       </div>
       <p class="denominator">
-        Every attested result: the price the agent declared against the price the node charged,
-        and whether the attestation signature still verifies.
+        Every attested result: the price the OPERATOR declared against the price the node
+        QUOTED (an observation - Attestor never pays), and whether the attestation signature
+        still verifies.
       </p>
 
       <div class="kpis" id="outcomes-kpis"></div>
@@ -296,25 +301,25 @@
       <div class="split">
         <div class="card">
           <h4>Price reconciliation mix</h4>
-          <p class="denominator" id="outcomes-mix-denominator">Each slice is that price status&rsquo;s share of all attested outcomes.</p>
+          <p class="denominator" id="outcomes-mix-denominator">Each slice is that price status&rsquo;s share of the loaded outcomes. The list is capped by the service, so it is a slice of the total, not the total.</p>
           <div id="outcomes-mix"></div>
         </div>
 
         <div class="card">
           <h4>Attestation status</h4>
-          <p class="denominator" id="attestation-denominator">Each slice is that attestation result&rsquo;s share of all attested outcomes.</p>
+          <p class="denominator" id="attestation-denominator">Each slice is that attestation result&rsquo;s share of the loaded outcomes, including those not checked yet. The list is capped by the service, so it is a slice of the total, not the total.</p>
           <div id="attestation-mix"></div>
         </div>
       </div>
 
       <div class="card">
         <h4>Attested outcomes</h4>
-        <p class="denominator">Price status compares <code>priceCharged</code> against <code>priceDeclared</code>; an outcome with no attestation is unverified.</p>
+        <p class="denominator">Two independent axes: <strong>price status</strong> compares the node&rsquo;s observed quote against the operator&rsquo;s declared price (unverified means no observation to compare), and <strong>attestation</strong> says whether the receipt&rsquo;s signature verifies (unchecked means it has not been checked yet).</p>
         <div class="table-wrap">
           <table id="outcomes-table">
             <thead><tr>
-              <th>Agent</th><th>Endpoint</th><th>Declared</th><th>Charged</th>
-              <th>Price status</th><th>Attestation</th><th>Recorded</th>
+              <th>Agent</th><th>Endpoint</th><th>Declared</th><th>Observed quote</th>
+              <th>Price status</th><th>Witness</th><th>Attestation</th><th>Recorded</th>
             </tr></thead>
             <tbody id="outcome-rows"></tbody>
           </table>
@@ -393,8 +398,9 @@
         </div>
       </div>
       <p class="denominator">
-        Declared prices are what a node says an endpoint costs. Reconciliation compares a declaration
-        against an observed price and reports whether they agree.
+        An operator declares the price it expects an endpoint to cost. A node states a cost
+        estimate - the observed quote - when it answers. Reconciliation compares the operator&rsquo;s
+        declaration against that observation and reports whether they agree.
       </p>
 
       <div class="kpis" id="prices-kpis"></div>
@@ -416,7 +422,7 @@
               <input id="price-endpoint" type="text" value="/predict" />
             </label>
             <label>Declared price
-              <input id="price-amount" type="number" min="0" step="0.000001" value="0" />
+              <input id="price-amount" type="number" min="0" step="0.000001" value="" placeholder="amount" />
             </label>
             <label>Currency
               <input id="price-currency" type="text" value="USDC" />
@@ -430,13 +436,13 @@
 
         <div class="card">
           <h4>Reconcile a price</h4>
-          <p class="denominator">Pick a declared endpoint and the price actually observed for it.</p>
+          <p class="denominator">Pick a declared endpoint and, if you have one, the price the node quoted for it. Leave the observed price blank when nothing was observed - the result is then <em>not checked</em>, not a disagreement.</p>
           <div class="form-grid">
             <label>Endpoint
               <select id="price-target"></select>
             </label>
             <label>Observed price
-              <input id="price-observed" type="number" min="0" step="0.000001" value="0" />
+              <input id="price-observed" type="number" min="0" step="0.000001" value="" placeholder="leave blank = not observed" />
             </label>
           </div>
           <div class="form-actions">

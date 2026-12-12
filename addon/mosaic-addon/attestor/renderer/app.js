@@ -63,10 +63,29 @@
     selectedPermit: null,
     selectedTarget: null,
     deployment: null,
+    deploymentFailed: false,
     prover: null,
+    proverFailed: false,
     service: { reachable: false, refused: null, offline: false, label: 'checking…' },
     loaded: { permits: false, outcomes: false, agents: false, prices: false, audit: false, deployment: false }
   };
+
+  /*
+   * REQUEST SEQUENCING.
+   *
+   * loadDeployment() can be in flight from the 15 s interval, from
+   * visibilitychange, from window.focus and from a tab switch at the same
+   * time. Without sequencing, a slower EARLIER response can land after a
+   * newer one and overwrite it - in the panel that exists precisely to stop
+   * an operator believing the wrong side is producing receipts. Every
+   * deployment read carries a token; a response is applied only if its token
+   * is not older than the last applied one.
+   */
+  var deploymentToken = 0;
+  var deploymentApplied = 0;
+
+  /** The API's own list limit for outcomes, used to word the denominators. */
+  var OUTCOME_LIST_LIMIT = 200;
 
   // --- colour vocabulary ---------------------------------------------------
 
@@ -122,8 +141,20 @@
     return STATE_COLORS[key] || PALETTE.slate;
   }
 
-  /** The price status of an outcome, derived from the two prices it carries. */
+  /**
+   * The price status of an outcome.
+   *
+   * The API owns this verdict: it publishes a per-outcome `priceStatus`
+   * (match / overcharge / undercharge / unverified) and that field carries the
+   * API's own tolerance semantics. The local derivation below is only a
+   * FALLBACK for an API that does not publish the field, and it is labelled
+   * as such everywhere it is shown.
+   */
   function priceStatus(outcome) {
+    if (outcome && outcome.priceStatus) {
+      var published = String(outcome.priceStatus).toLowerCase();
+      if (published) return published;
+    }
     var declared = outcome.priceDeclared;
     var charged = outcome.priceCharged;
     if (declared === null || declared === undefined || charged === null || charged === undefined) {
@@ -132,6 +163,29 @@
     if (Number(charged) > Number(declared)) return 'overcharge';
     if (Number(charged) < Number(declared)) return 'undercharge';
     return 'match';
+  }
+
+  /**
+   * Is this permit expired RIGHT NOW?
+   *
+   * The stored status column is not the truth about expiry - the service
+   * leaves a permit's status at 'active' after its expiry passes, so the
+   * renderer has to evaluate expiryAt itself or it shows a dead permit as a
+   * green 'active' pill and counts it as live.
+   */
+  function isExpired(permit) {
+    if (!permit) return false;
+    if (String(permit.status || '').toLowerCase() !== 'active') return false;
+    if (!permit.expiryAt) return false;
+    var t = Date.parse(permit.expiryAt);
+    if (isNaN(t)) return false;
+    return t <= Date.now();
+  }
+
+  /** The status a permit is really in, expiry evaluated. */
+  function permitStatus(permit) {
+    if (isExpired(permit)) return 'expired';
+    return String(permit.status || '').toLowerCase() || 'unknown';
   }
 
   // --- small helpers --------------------------------------------------------
@@ -389,10 +443,20 @@
 
   // --- header strip ---------------------------------------------------------
 
+  /**
+   * THE HEADER CHIPS.
+   *
+   * The totals come from /api/health, which is the authoritative count
+   * (agents, permits, activePermits, outcomes, priceDeclarations, installs).
+   * The loaded lists are capped - /api/outcomes returns at most 200 rows -
+   * so a figure derived from a list is labelled 'loaded' and never presented
+   * as the total.
+   */
   function renderCounts() {
+    var counts = state.health && state.health.counts ? state.health.counts : null;
     var permits = state.permits.length;
     var active = state.permits.filter(function (p) {
-      return String(p.status || '').toLowerCase() === 'active';
+      return permitStatus(p) === 'active';
     }).length;
     var verified = 0;
     state.outcomes.forEach(function (o) {
@@ -401,13 +465,24 @@
     });
     var chainEntries = state.chain && state.chain.entries !== undefined ? state.chain.entries : null;
 
-    var chips = [
-      { label: 'permits', value: permits, color: PALETTE.info },
-      { label: 'active', value: active, color: PALETTE.ok },
-      { label: 'outcomes', value: state.outcomes.length, color: PALETTE.info },
-      { label: 'verified', value: verified, color: PALETTE.ok },
-      { label: 'price declarations', value: state.declarations.length, color: PALETTE.warn }
-    ];
+    var chips = [];
+    if (counts) {
+      chips.push({ label: 'permits', value: counts.permits, color: PALETTE.info });
+      chips.push({ label: 'active permits', value: counts.activePermits, color: PALETTE.info });
+      chips.push({ label: 'outcomes', value: counts.outcomes, color: PALETTE.info });
+      chips.push({ label: 'price declarations', value: counts.priceDeclarations, color: PALETTE.warn });
+    } else {
+      // No health payload yet - the loaded lists are all there is, and they
+      // are labelled as such.
+      chips.push({ label: 'permits (loaded)', value: permits, color: PALETTE.info });
+      chips.push({ label: 'outcomes (loaded)', value: state.outcomes.length, color: PALETTE.info });
+      chips.push({ label: 'price declarations (loaded)', value: state.declarations.length, color: PALETTE.warn });
+    }
+    // The service's own activePermits count is the stored status column, which
+    // does not fall as a permit expires. The expiry-evaluated count is shown
+    // beside it, labelled 'loaded', so the two are never confused.
+    chips.push({ label: 'active now (loaded)', value: active, color: PALETTE.ok });
+    chips.push({ label: 'verified (loaded)', value: verified, color: PALETTE.ok });
     if (chainEntries !== null) {
       chips.push({ label: 'chain entries', value: chainEntries, color: state.chain.ok ? PALETTE.ok : PALETTE.bad });
     }
@@ -508,17 +583,38 @@
 
   function renderPermits() {
     var permits = state.permits;
-    var active = permits.filter(function (p) { return String(p.status || '').toLowerCase() === 'active'; });
-    var revoked = permits.filter(function (p) { return String(p.status || '').toLowerCase() === 'revoked'; });
-    var totalCap = permits.reduce(function (sum, p) { return sum + (Number(p.spendCap) || 0); }, 0);
+    var active = permits.filter(function (p) { return permitStatus(p) === 'active'; });
+    var revoked = permits.filter(function (p) { return permitStatus(p) === 'revoked'; });
+    var expired = permits.filter(function (p) { return permitStatus(p) === 'expired'; });
     var capped = permits.filter(function (p) { return Number(p.spendCap) > 0; });
 
+    /*
+     * NO CROSS-CURRENCY TOTAL.
+     *
+     * Spend caps can be in different currencies. Adding them together
+     * publishes a unitless number that means nothing, and an unlimited permit
+     * (cap 0) contributed nothing to it while still being a permit with no
+     * ceiling. The caps are reported PER CURRENCY instead.
+     */
+    var capsByCurrency = {};
+    capped.forEach(function (p) {
+      var key = p.currency && String(p.currency).trim() ? String(p.currency) : 'currency not declared';
+      if (!capsByCurrency[key]) capsByCurrency[key] = { count: 0, total: 0 };
+      capsByCurrency[key].count += 1;
+      capsByCurrency[key].total += Number(p.spendCap) || 0;
+    });
+    var capSummary = Object.keys(capsByCurrency).map(function (c) {
+      return num(capsByCurrency[c].total, 2) + ' ' + c + ' (' + capsByCurrency[c].count + ')';
+    }).join(', ');
+
     $('permits-kpis').innerHTML = [
-      kpi('Permits', num(permits.length), 'issued in total', PALETTE.info),
-      kpi('Active', num(active.length), 'of ' + permits.length + ' issued permits', PALETTE.ok),
-      kpi('Revoked', num(revoked.length), 'of ' + permits.length + ' issued permits', revoked.length ? PALETTE.bad : PALETTE.slate),
+      kpi('Permits', num(permits.length), 'loaded (the service holds ' +
+        num(state.health && state.health.counts ? state.health.counts.permits : permits.length) + ')', PALETTE.info),
+      kpi('Active', num(active.length), 'of ' + permits.length + ' loaded permits, expired excluded', PALETTE.ok),
+      kpi('Revoked', num(revoked.length), 'of ' + permits.length + ' loaded permits', revoked.length ? PALETTE.bad : PALETTE.slate),
+      kpi('Expired', num(expired.length), 'of ' + permits.length + ' loaded permits, expiry passed', expired.length ? PALETTE.bad : PALETTE.slate),
       kpi('Spend capped', num(capped.length), capped.length
-        ? 'caps total ' + num(totalCap, 2) + ' across ' + capped.length + ' permits'
+        ? 'caps per currency: ' + capSummary
         : 'no permit carries a spend cap', PALETTE.warn)
     ].join('');
 
@@ -526,7 +622,7 @@
     $('permit-rows').innerHTML = permits.map(function (p) {
       var scope = Array.isArray(p.scope) ? p.scope.join(', ') : (p.scope || '-');
       var cap = Number(p.spendCap) > 0 ? money(p.spendCap, p.currency) : 'unlimited';
-      var status = String(p.status || '').toLowerCase();
+      var status = permitStatus(p);
       return '<tr data-permit="' + esc(p.id) + '"' +
         (state.selectedPermit === p.id ? ' class="selected"' : '') + '>' +
         '<td>' + esc(agentName(p.agentId)) + '<span class="sub-id">' + esc(p.agentId || '') + '</span></td>' +
@@ -535,12 +631,13 @@
         '<td>' + esc(scope) + '</td>' +
         '<td>' + esc(shortTime(p.expiryAt)) + '</td>' +
         '<td>' + esc(cap) + '</td>' +
-        '<td>' + pill(status || 'unknown') + '</td>' +
+        '<td>' + pill(status) + '</td>' +
         '</tr>';
     }).join('');
 
     $('permits-denominator').textContent = permits.length
-      ? 'Live permits: ' + permits.length + ' issued, ' + active.length + ' active, ' + revoked.length + ' revoked.'
+      ? 'Live permits loaded: ' + permits.length + ' issued, ' + active.length + ' active, ' +
+        revoked.length + ' revoked, ' + expired.length + ' expired.'
       : 'Live permits held by agents.';
 
     // The select drives revoke and the authority check.
@@ -548,9 +645,15 @@
     var previous = state.selectedPermit;
     select.innerHTML = '<option value="">select a permit…</option>' + permits.map(function (p) {
       return '<option value="' + esc(p.id) + '">' + esc(p.id) + ' - ' + esc(agentName(p.agentId)) +
-        ' ' + esc(p.endpoint) + ' (' + esc(p.status || 'unknown') + ')</option>';
+        ' ' + esc(p.endpoint) + ' (' + esc(permitStatus(p)) + ')</option>';
     }).join('');
     if (previous) select.value = previous;
+    // If the selected permit is gone, the browser silently resets the select
+    // to '' while state.selectedPermit keeps the stale id - and the revoke
+    // and check handlers then act on a permit that is not there. So the
+    // selection is read back from the SELECT, which is the thing the
+    // operator can actually see.
+    state.selectedPermit = select.value || null;
 
     renderPermitDetail();
     renderCounts();
@@ -581,7 +684,7 @@
       ['Scope', esc(scope)],
       ['Expires', esc(shortTime(p.expiryAt))],
       ['Spend cap', esc(cap)],
-      ['Status', pill(p.status || 'unknown')],
+      ['Status', pill(permitStatus(p))],
       ['Permit hash', esc(shortHash(p.permitHash))],
       ['Issued', esc(shortTime(p.issuedAt))]
     ];
@@ -604,20 +707,46 @@
    * reads "node" here must not assume a third party confirmed it.
    */
   function loadDeployment() {
+    var token = ++deploymentToken;
+    var received = false;
     return load('/api/deployment', 'deployment', function (payload) {
+      received = true;
+      // A response older than the last COMMITTED outcome is DISCARDED.
+      // Without this, a slow earlier request can overwrite a newer answer -
+      // and this panel exists precisely to stop an operator believing the
+      // wrong side is producing receipts. A failure commits too, so a stale
+      // success cannot resurrect a panel the operator was told was unreadable.
+      if (token < deploymentApplied) return;
+      deploymentApplied = token;
       state.deployment = payload || null;
+      state.deploymentFailed = false;
       state.loaded.deployment = true;
       renderDeployment();
     }, 'deployment-notice').then(function () {
+      // The callback above runs only on success, so this is the honest test
+      // for "the service could not be read" - as opposed to "the service
+      // reported no role", which is a different thing entirely.
+      if (token < deploymentApplied) return null;
+      if (!received) {
+        deploymentApplied = token;
+        state.deploymentFailed = true;
+        state.loaded.deployment = true;
+      }
       // The prover status is a second, independent call. It is allowed to
       // fail on its own without blanking the role, which is the more
       // important half of this panel.
       return api('/api/prover').then(function (p) {
+        if (token < deploymentApplied) return null;
         state.prover = p || null;
+        state.proverFailed = false;
         renderDeployment();
+        return null;
       }).catch(function () {
+        if (token < deploymentApplied) return null;
         state.prover = null;
+        state.proverFailed = true;
         renderDeployment();
+        return null;
       });
     });
   }
@@ -628,14 +757,52 @@
 
     if (!d) {
       $('deployment-kpis').innerHTML = '';
-      $('deployment-detail').innerHTML =
-        '<div class="empty">The service has not reported a deployment role.</div>';
-      $('deployment-prover').innerHTML = '<div class="empty">No proof scheme reported.</div>';
+      if (state.deploymentFailed) {
+        $('deployment-detail').innerHTML =
+          '<div class="empty">The service could not be read - the deployment role is unknown because the request was refused or the service did not answer. The panel below shows the last known state, if any.</div>';
+      } else {
+        $('deployment-detail').innerHTML =
+          '<div class="empty">The service has not reported a deployment role.</div>';
+      }
+      $('deployment-prover').innerHTML = state.proverFailed
+        ? '<div class="empty">The proof scheme could not be read - the request was refused or the service did not answer.</div>'
+        : '<div class="empty">No proof scheme reported.</div>';
       return;
     }
 
     var isNode = d.mode === 'node';
     var node = d.node || {};
+    /*
+     * THE LICENCE ANSWER IS THREE-WAY.
+     *
+     * licenceMatches is true (the answering node IS the declared node),
+     * false (it is a different node), or null (there was NOTHING to
+     * compare - the node publishes no licence, or none is declared). null
+     * used to be rendered as a green "the declared node answered /info",
+     * which asserted an identity that was never established.
+     */
+    var licence = d.licenceMatches;
+    var licenceUnknown = licence === null || licence === undefined;
+    var nodeTone;
+    var nodeValue;
+    var nodeSub;
+    if (licence === false) {
+      nodeValue = 'MISMATCH';
+      nodeSub = 'the node that answered reports a different licence';
+      nodeTone = PALETTE.bad;
+    } else if (licenceUnknown) {
+      nodeValue = node.reachable ? 'ANSWERED' : (node.configured ? 'DOWN' : 'UNDECLARED');
+      nodeSub = node.reachable
+        ? 'a node answered /info; it does not publish a licence, so its identity is unverified'
+        : (node.configured ? 'the declared node did not answer' : 'no node URL is declared');
+      nodeTone = node.reachable ? PALETTE.slate : (node.configured ? PALETTE.bad : PALETTE.slate);
+    } else {
+      nodeValue = node.reachable ? 'LIVE' : (node.configured ? 'DOWN' : 'UNDECLARED');
+      nodeSub = node.reachable
+        ? 'the declared node answered /info and reports the declared licence'
+        : (node.configured ? 'the declared node did not answer' : 'no node URL is declared');
+      nodeTone = node.reachable ? PALETTE.ok : (node.configured ? PALETTE.bad : PALETTE.slate);
+    }
     $('deployment-kpis').innerHTML = [
       kpi('Role', String(d.mode || 'buyer').toUpperCase(),
         isNode ? 'this instance is the operator\'s own witness' : 'this instance observes a node it calls',
@@ -644,15 +811,7 @@
         d.declared ? 'an operator declared this role' : 'no operator has declared it yet',
         d.declared ? PALETTE.ok : PALETTE.slate),
       isNode
-        ? kpi('Node', d.licenceMatches === false ? 'MISMATCH' : (node.reachable ? 'LIVE' : (node.configured ? 'DOWN' : 'UNDECLARED')),
-          d.licenceMatches === false
-            ? 'the node that answered reports a different licence'
-            : (node.reachable
-              ? 'the declared node answered /info'
-              : (node.configured ? 'the declared node did not answer' : 'no node URL is declared')),
-          d.licenceMatches === false
-            ? PALETTE.bad
-            : (node.reachable ? PALETTE.ok : (node.configured ? PALETTE.bad : PALETTE.slate)))
+        ? kpi('Node', nodeValue, nodeSub, nodeTone)
         : kpi('Proof scheme', p ? (p.zk ? 'ZK' : 'redaction') : 'unknown',
           p ? (p.zk ? 'zero-knowledge' : 'NOT zero-knowledge') : 'no scheme reported',
           p && p.zk ? PALETTE.ok : PALETTE.warn)
@@ -660,27 +819,43 @@
 
     var rows = [
       ['Role', pill(d.mode || 'buyer')],
+      // The API ships the authoritative wording for what the role MEANS, so
+      // it is rendered verbatim instead of being re-derived here.
+      ['Meaning', esc(d.meaning || 'not reported')],
       ['Declared', d.declared ? esc('yes, at ' + shortTime(d.declaredAt)) : 'no - defaulting to buyer'],
       ['Node licence', esc(d.nodeLicence || '-')],
-      ['Node URL', esc(d.nodeUrl || '-')],
-      ['Evidence kind', isNode
-        ? 'the node\'s evidence of what it executed'
-        : 'the buyer\'s evidence of what the node returned']
+      ['Node URL', esc(d.nodeUrl || '-')]
     ];
     if (isNode) {
-      rows.push(['Node status', esc(d.licenceMatches === false
+      var latency = (node.latencyMs === null || node.latencyMs === undefined)
+        ? 'unknown time' : (node.latencyMs + ' ms');
+      rows.push(['Node status', esc(licence === false
         ? 'MISMATCH - the node that answered is not the declared node'
-        : (node.reachable
-          ? 'live - answered /info in ' + (node.latencyMs || 0) + ' ms'
-          : (node.configured ? 'not responding' : 'no node URL declared')))]);
+        : (licenceUnknown
+          ? 'answered /info, but it publishes no licence, so its identity is unverified (latency ' + latency + ')'
+          : (node.reachable
+            ? 'live - answered /info in ' + latency
+            : (node.configured ? 'not responding' : 'no node URL declared'))))]);
       if (node.info && node.info.licence) {
         rows.push(['Node reports', esc('licence ' + node.info.licence
-          + (d.licenceMatches === false ? ' - NOT the licence this instance declares' : ''))]);
+          + (licence === false ? ' - NOT the licence this instance declares' : ''))]);
       }
+      // The API's own readiness verdict, not one derived here.
+      rows.push(['Ready', d.ready === true
+        ? 'yes - the service reports this instance is ready'
+        : (d.ready === false
+          ? 'no - the service reports this instance is not ready'
+          : 'not reported for this role')]);
     }
     var detail = rows.map(function (r) {
       return '<div class="row"><span class="k">' + esc(r[0]) + '</span><span class="v">' + r[1] + '</span></div>';
     }).join('');
+    if (state.deploymentFailed) {
+      // The role on screen is the LAST KNOWN one, not a fresh reading. The
+      // panel says so rather than letting stale data look current.
+      detail += '<p class="hint">The service could not be read on the last attempt (unreachable or refused). ' +
+        'What is shown above is the last known state, not a fresh reading.</p>';
+    }
     if (d.caveat) detail += '<p class="hint">' + esc(d.caveat) + '</p>';
     if (isNode && (d.readiness || []).length) {
       detail += '<p class="hint"><strong>Readiness</strong><br />' +
@@ -706,7 +881,9 @@
       }).join('');
       $('deployment-prover').innerHTML = html + schemes;
     } else {
-      $('deployment-prover').innerHTML = '<div class="empty">No proof scheme reported.</div>';
+      $('deployment-prover').innerHTML = state.proverFailed
+        ? '<div class="empty">The proof scheme could not be read - the request was refused or the service did not answer.</div>'
+        : '<div class="empty">No proof scheme reported.</div>';
     }
   }
 
@@ -822,8 +999,12 @@
     $('agents-kpis').innerHTML = [
       kpi('Registered', num(state.agents.length), 'agents that can hold permits', PALETTE.info),
       kpi('Active', num(active.length), 'of ' + state.agents.length + ' registered agents', PALETTE.ok),
-      kpi('Signing their own work', num(signing.length), signing.length
-        ? 'these carry their own public key'
+      // Attestor signs every receipt with its OWN service identity key. An
+      // agent's public key is recorded metadata; it is never used to sign
+      // or to verify anything, so the old label ("Signing their own work")
+      // asserted a capability that does not exist.
+      kpi('Registered with a public key', num(signing.length), signing.length
+        ? 'recorded only - Attestor signs with the service identity'
         : 'none supply a public key', signing.length ? PALETTE.warn : PALETTE.slate)
     ].join('');
 
@@ -877,7 +1058,9 @@
     var slot = parseInt($('permit-slot').value, 10);
     var endpoint = $('permit-endpoint').value.trim();
     var expiryRaw = $('permit-expiry').value;
-    var cap = Number($('permit-cap').value || 0);
+    var unlimitedEl = $('permit-cap-unlimited');
+    var unlimited = !!(unlimitedEl && unlimitedEl.checked);
+    var capRaw = ($('permit-cap').value || '').trim();
     var currency = $('permit-currency').value.trim() || 'USDC';
     var note = $('permit-note').value.trim();
 
@@ -896,6 +1079,37 @@
     if (!expiryRaw) { status.textContent = 'An expiry is required.'; status.className = 'action-status bad'; return; }
     if (!scope.length) { status.textContent = 'Pick at least one scope.'; status.className = 'action-status bad'; return; }
     if (isNaN(slot)) { status.textContent = 'The AIM slot must be a number.'; status.className = 'action-status bad'; return; }
+
+    /*
+     * A BLANK CAP IS NOT ZERO.
+     *
+     * A spend cap of 0 means UNLIMITED, so a field left blank must never be
+     * sent as 0 - that would hand the agent an unbounded permit without the
+     * operator ever asking for one. An empty cap is a validation error
+     * unless the operator has explicitly ticked "unlimited".
+     */
+    var cap = 0;
+    if (unlimited) {
+      cap = 0;
+    } else {
+      if (capRaw === '') {
+        status.textContent = 'Choose a cap, or tick unlimited.';
+        status.className = 'action-status bad';
+        return;
+      }
+      var capNumber = Number(capRaw);
+      if (!isFinite(capNumber) || capNumber < 0) {
+        status.textContent = 'The spend cap must be zero or more.';
+        status.className = 'action-status bad';
+        return;
+      }
+      if (capNumber === 0) {
+        status.textContent = 'A spend cap of 0 means unlimited - tick unlimited to confirm.';
+        status.className = 'action-status bad';
+        return;
+      }
+      cap = capNumber;
+    }
 
     var expiryAt;
     try {
@@ -937,7 +1151,10 @@
   }
 
   function revokePermit() {
-    var id = $('permit-select').value || state.selectedPermit;
+    // The action reads ONLY the recorded selection. The select's value is
+    // re-read on every render and the browser silently blanks it when the
+    // selected permit disappears, so it is not a safe source of truth here.
+    var id = state.selectedPermit;
     var status = $('permit-revoke-status');
     status.className = 'action-status';
     if (!id) { status.textContent = 'Select a permit first.'; status.className = 'action-status bad'; return; }
@@ -962,20 +1179,43 @@
     });
   }
 
-  /** The authority check: permitted, reason, spent and remaining. */
+  /**
+   * The authority check: permitted, reason, spent and remaining.
+   *
+   * The probe's BASIS is stated on screen, because the answer is only as
+   * meaningful as the question that was asked: a GET, amount 0, against the
+   * permit's own slot and endpoint. Without the slot and endpoint the
+   * server cannot test the permit's binding to them, so they are sent.
+   */
   function checkPermit() {
-    var id = $('permit-select').value || state.selectedPermit;
+    var id = state.selectedPermit;
     var box = $('permit-check-result');
     if (!id) { box.innerHTML = '<div class="empty">Select a permit first.</div>'; return; }
+    var permit = selectedPermitObject();
+    var slot = permit && permit.aimSlot !== undefined && permit.aimSlot !== null ? permit.aimSlot : '';
+    var endpoint = permit && permit.endpoint ? permit.endpoint : '';
+    var currency = permit && permit.currency ? permit.currency : null;
+    var basis = 'as a GET, amount 0' +
+      (slot === '' ? '' : ', against slot ' + slot) +
+      (endpoint ? ' / endpoint ' + endpoint : '');
     box.innerHTML = '<div class="empty">checking…</div>';
-    api('/api/permits/' + encodeURIComponent(id) + '/check').then(function (result) {
+    var query = '?amount=0&method=GET' +
+      (slot === '' ? '' : '&aimSlot=' + encodeURIComponent(slot)) +
+      (endpoint ? '&endpoint=' + encodeURIComponent(endpoint) : '');
+    api('/api/permits/' + encodeURIComponent(id) + '/check' + query).then(function (result) {
       clearBanners();
       var color = result.permitted ? PALETTE.ok : PALETTE.bad;
+      // An unlimited permit has no remaining headroom to report, and null
+      // does not mean "nothing left" - it means there is no ceiling.
+      var remaining = result.remaining === null || result.remaining === undefined
+        ? 'unlimited (no cap)'
+        : money(result.remaining, currency);
       box.innerHTML = '<div class="check-result" style="--tone:' + esc(color) + '">' +
         '<div class="check-head">' + dot(color) + '<b>' + (result.permitted ? 'Authority granted' : 'Authority refused') + '</b>' +
         '<span class="pill ' + esc(slug(result.reason)) + '">' + esc(result.reason) + '</span></div>' +
-        '<div class="row"><span class="k">Spent</span><span class="v">' + esc(money(result.spent)) + '</span></div>' +
-        '<div class="row"><span class="k">Remaining</span><span class="v">' + esc(money(result.remaining)) + '</span></div>' +
+        '<div class="row"><span class="k">Probe basis</span><span class="v">' + esc(basis) + '</span></div>' +
+        '<div class="row"><span class="k">Spent</span><span class="v">' + esc(money(result.spent, currency)) + '</span></div>' +
+        '<div class="row"><span class="k">Remaining</span><span class="v">' + esc(remaining) + '</span></div>' +
         '</div>';
     }).catch(function (err) {
       if (err.transport) {
@@ -1001,16 +1241,31 @@
       if (v.valid) verified += 1; else invalid += 1;
     });
 
-    var mismatches = outcomes.filter(function (o) {
+    /*
+     * THE PRICE AGGREGATE FOLLOWS THE API'S OWN VERDICT.
+     *
+     * The status comes from the API's per-outcome `priceStatus` when the
+     * service publishes it (it owns the tolerance semantics); the local
+     * derivation is only the fallback. Overcharge and undercharge are counted
+     * SEPARATELY, because the add-on's own colour vocabulary says amber is
+     * undercharged and red is overcharged - one red "mismatch" KPI painted a
+     * set of UNDERCHARGED outcomes red and contradicted the chart slices.
+     */
+    var overcharged = 0;
+    var undercharged = 0;
+    outcomes.forEach(function (o) {
       var s = priceStatus(o);
-      return s === 'overcharge' || s === 'undercharge';
-    }).length;
+      if (s === 'overcharge') overcharged += 1;
+      else if (s === 'undercharge') undercharged += 1;
+    });
 
     $('outcomes-kpis').innerHTML = [
-      kpi('Outcomes', num(outcomes.length), 'attested results recorded', PALETTE.info),
-      kpi('Verified', num(verified), 'of ' + outcomes.length + ' outcomes checked against their signature', PALETTE.ok),
-      kpi('Price mismatches', num(mismatches), 'of ' + outcomes.length + ' outcomes differ from the declared price', mismatches ? PALETTE.bad : PALETTE.slate),
-      kpi('Unchecked', num(unchecked), 'of ' + outcomes.length + ' outcomes not yet verified', unchecked ? PALETTE.warn : PALETTE.slate)
+      kpi('Outcomes', num(outcomes.length), 'loaded (the service holds ' +
+        num(state.health && state.health.counts ? state.health.counts.outcomes : outcomes.length) + ')', PALETTE.info),
+      kpi('Verified', num(verified), 'of ' + outcomes.length + ' loaded outcomes checked against their signature', PALETTE.ok),
+      kpi('Overcharged', num(overcharged), 'of ' + outcomes.length + ' loaded outcomes priced above the declaration', overcharged ? PALETTE.bad : PALETTE.slate),
+      kpi('Undercharged', num(undercharged), 'of ' + outcomes.length + ' loaded outcomes priced below the declaration', undercharged ? PALETTE.warn : PALETTE.slate),
+      kpi('Unchecked', num(unchecked), 'of ' + outcomes.length + ' loaded outcomes not yet verified', unchecked ? PALETTE.warn : PALETTE.slate)
     ].join('');
 
     $('outcomes-empty').hidden = outcomes.length > 0;
@@ -1021,22 +1276,32 @@
         ? pill(v.valid ? 'valid' : v.reason)
         : '<span class="pill pending">unchecked</span>';
       var signer = v && v.signer ? '<span class="sub-id">' + esc(shortHash(v.signer)) + '</span>' : '';
+      // The witness is the SIDE that produced the receipt: a buyer observed
+      // what the node returned, a node attested what it executed. Without
+      // this column the two look identical.
+      var witnessMode = o.witness && o.witness.mode ? String(o.witness.mode) : 'unknown';
+      var witness = pill(witnessMode);
+      if (o.paymentRequired) {
+        witness += '<span class="sub-id">price quoted - nothing paid</span>';
+      }
       return '<tr>' +
         '<td>' + esc(agentName(o.agentId)) + '<span class="sub-id">' + esc(o.agentId || '') + '</span></td>' +
         '<td>' + esc(o.endpoint) + '<span class="sub-id">slot ' + esc(o.aimSlot) + '</span></td>' +
         '<td>' + esc(money(o.priceDeclared, o.currency)) + '</td>' +
         '<td>' + esc(money(o.priceCharged, o.currency)) + '</td>' +
         '<td>' + pill(status) + '</td>' +
+        '<td>' + witness + '</td>' +
         '<td>' + attestation + signer + '</td>' +
         '<td>' + esc(shortTime(o.createdAt)) + '</td>' +
         '</tr>';
     }).join('');
 
-    // Price status mix - each slice is its share of ALL outcomes.
+    // Price status mix - each slice is its share of ALL LOADED outcomes.
     var priceSegments = countSegments(outcomes, function (o) { return priceStatus(o); });
     $('outcomes-mix').innerHTML = donut(priceSegments, num(outcomes.length), 'outcomes');
-    $('outcomes-mix-denominator').textContent = 'Each slice is that price status’s share of all ' +
-      outcomes.length + ' attested outcomes.';
+    $('outcomes-mix-denominator').textContent = 'Each slice is that price status’s share of the ' +
+      outcomes.length + ' loaded outcomes. The list is capped at ' + OUTCOME_LIST_LIMIT +
+      ' rows by the service, so it is a slice of the total, not the total.';
 
     // Attestation mix - verified / invalid / unchecked.
     var attestationSegments = [
@@ -1045,8 +1310,9 @@
       { label: 'unchecked', value: unchecked, color: PALETTE.slate }
     ];
     $('attestation-mix').innerHTML = donut(attestationSegments, num(outcomes.length), 'outcomes');
-    $('attestation-denominator').textContent = 'Each slice is that attestation result’s share of all ' +
-      outcomes.length + ' attested outcomes.';
+    $('attestation-denominator').textContent = 'Each slice is that attestation result’s share of the ' +
+      outcomes.length + ' loaded outcomes (of which ' + unchecked + ' are not yet checked). The list is capped at ' +
+      OUTCOME_LIST_LIMIT + ' rows by the service.';
 
     renderCounts();
   }
@@ -1055,6 +1321,10 @@
     return load('/api/outcomes', 'outcomes', function (payload) {
       state.outcomes = (payload && payload.outcomes) || [];
       state.loaded.outcomes = true;
+      // The verification results belong to the PREVIOUS set of outcomes.
+      // Keeping them would leave stale ids behind and report outcomes that
+      // are no longer on screen as verified.
+      state.verifications = {};
       renderOutcomes();
       verifyOutcomes();
     }, 'outcomes-notice');
@@ -1066,14 +1336,27 @@
    * The verification is a real signature check per outcome, so the counts
    * on screen are measurements. A transport failure here leaves the table
    * and the counts exactly as they were.
+   *
+   * EVERY loaded outcome is verified, not just the first hundred: the list
+   * is capped at 200 rows by the service, so verifying only the first 100
+   * left outcomes 101-200 permanently unverifyable while the KPI called them
+   * "not yet verified".
    */
   function verifyOutcomes() {
-    var outcomes = state.outcomes.slice(0, 100);
+    var outcomes = state.outcomes.slice(0, OUTCOME_LIST_LIMIT);
     if (!outcomes.length) return;
+    var pending = outcomes.length;
+    // The table is re-rendered ONCE, when the last verification lands. It
+    // used to be re-rendered per outcome, which with 200 outcomes meant 200
+    // full table rebuilds.
+    function settle() {
+      pending -= 1;
+      if (pending <= 0) renderOutcomes();
+    }
     outcomes.forEach(function (o) {
       api('/api/outcomes/' + encodeURIComponent(o.id) + '/verify').then(function (result) {
         state.verifications[o.id] = result;
-        renderOutcomes();
+        settle();
       }).catch(function (err) {
         if (err.transport) {
           markOffline(err);
@@ -1083,8 +1366,8 @@
           // "we were not allowed to check" and "the signature is bad" are
           // different facts and only one of them is a failure.
           markRefused(err, 'outcome verification');
-          renderOutcomes();
         }
+        settle();
       });
     });
   }
@@ -1094,17 +1377,31 @@
   function renderPrices() {
     var declarations = state.declarations;
     var currencies = {};
+    var undeclaredCurrency = 0;
     declarations.forEach(function (d) {
-      var key = d.currency || 'n/a';
+      var key = d.currency && String(d.currency).trim() ? String(d.currency) : null;
+      if (key === null) {
+        // A declaration with NO currency is not a currency literally called
+        // 'n/a'. It is counted separately, so the Currencies KPI never
+        // reports a currency that nobody declared.
+        undeclaredCurrency += 1;
+        return;
+      }
       currencies[key] = (currencies[key] || 0) + 1;
     });
+    var currencyNames = Object.keys(currencies);
+    var currencySummary = currencyNames.length
+      ? currencyNames.map(function (c) { return c + ' (' + currencies[c] + ')'; }).join(', ')
+      : 'no currency declared yet';
+    if (undeclaredCurrency) {
+      currencySummary += (currencyNames.length ? ', ' : '') +
+        undeclaredCurrency + ' not declared';
+    }
 
     $('prices-kpis').innerHTML = [
       kpi('Declarations', num(declarations.length), 'price declarations on file', PALETTE.info),
       kpi('Endpoints', num(uniqueEndpoints(declarations).length), 'distinct licence, slot and endpoint triples', PALETTE.warn),
-      kpi('Currencies', num(Object.keys(currencies).length), Object.keys(currencies).length
-        ? Object.keys(currencies).map(function (c) { return c + ' (' + currencies[c] + ')'; }).join(', ')
-        : 'no currency declared yet', PALETTE.slate)
+      kpi('Currencies', num(currencyNames.length), currencySummary, currencyNames.length ? PALETTE.info : PALETTE.slate)
     ].join('');
 
     $('prices-empty').hidden = declarations.length > 0;
@@ -1114,7 +1411,7 @@
         '<td>' + esc(d.aimSlot) + '</td>' +
         '<td>' + esc(d.endpoint) + '</td>' +
         '<td>' + esc(money(d.declaredPrice, d.currency)) + '</td>' +
-        '<td>' + esc(d.currency || '-') + '</td>' +
+        '<td>' + esc(d.currency || 'not declared') + '</td>' +
         '<td>' + esc(shortTime(d.createdAt)) + '</td>' +
         '</tr>';
     }).join('');
@@ -1123,15 +1420,37 @@
       ? 'Live declarations: ' + declarations.length + ' across ' + uniqueEndpoints(declarations).length + ' endpoints.'
       : 'Live price declarations.';
 
-    // The reconciliation target list follows the declarations.
+    /*
+     * THE TARGET IS KEYED BY THE DECLARATION'S OWN ID.
+     *
+     * The option value used to be a packed 'licence|slot|endpoint' string
+     * that was split apart again on use - but neither the licence nor the
+     * endpoint is guaranteed to be free of '|', and slot 0 collapsed to an
+     * empty string. The declaration id is an opaque key that carries none of
+     * that risk, and the target is resolved through a lookup.
+     */
     var select = $('price-target');
     var previous = state.selectedTarget;
-    select.innerHTML = declarations.length
-      ? declarations.map(function (d) {
-        return '<option value="' + esc(d.nodeLicence) + '|' + esc(d.aimSlot) + '|' + esc(d.endpoint) + '">' +
-          esc(shortHash(d.nodeLicence)) + ' slot ' + esc(d.aimSlot) + ' ' + esc(d.endpoint) +
-          ' = ' + esc(money(d.declaredPrice, d.currency)) + '</option>';
-      }).join('')
+    var latest = latestDeclarations(declarations);
+    // One option per licence/slot/endpoint triple, keyed by the LATEST
+    // declaration's own id. The API reconciles against that latest
+    // declaration, so the label names its price - and the label and the
+    // verdict can never describe different declarations.
+    var targets = [];
+    declarations.forEach(function (d) {
+      var key = declarationKey(d);
+      var newest = latest[key];
+      if (newest && newest.id === d.id) targets.push(d);
+    });
+    if (!targets.length) targets = declarations.slice();
+    select.innerHTML = targets.length
+      ? targets.map(function (d) {
+          var newest = latest[declarationKey(d)] || d;
+          return '<option value="' + esc(d.id) + '">' +
+            esc(shortHash(d.nodeLicence)) + ' slot ' + esc(d.aimSlot) + ' ' + esc(d.endpoint) +
+            ' = ' + esc(money(newest.declaredPrice, newest.currency)) +
+            ' (latest ' + esc(shortTime(newest.createdAt)) + ')</option>';
+        }).join('')
       : '<option value="">no declarations to reconcile</option>';
     if (previous) select.value = previous;
     state.selectedTarget = select.value || null;
@@ -1139,11 +1458,41 @@
     renderCounts();
   }
 
+  /** The identity of a declaration's target, without any packed string. */
+  function declarationKey(d) {
+    return JSON.stringify([d.nodeLicence || '', d.aimSlot === null || d.aimSlot === undefined ? '' : d.aimSlot, d.endpoint || '']);
+  }
+
+  /** The most recent declaration for each licence/slot/endpoint triple. */
+  function latestDeclarations(declarations) {
+    var latest = {};
+    declarations.forEach(function (d) {
+      var key = declarationKey(d);
+      var current = latest[key];
+      if (!current) { latest[key] = d; return; }
+      var a = Date.parse(d.createdAt || '');
+      var b = Date.parse(current.createdAt || '');
+      if (isNaN(a)) a = 0;
+      if (isNaN(b)) b = 0;
+      if (a >= b) latest[key] = d;
+    });
+    return latest;
+  }
+
+  /** Resolve the selected declaration id back to its target fields. */
+  function selectedDeclaration() {
+    if (!state.selectedTarget) return null;
+    for (var i = 0; i < state.declarations.length; i++) {
+      if (state.declarations[i].id === state.selectedTarget) return state.declarations[i];
+    }
+    return null;
+  }
+
   function uniqueEndpoints(declarations) {
     var seen = {};
     var out = [];
     declarations.forEach(function (d) {
-      var key = (d.nodeLicence || '') + '|' + (d.aimSlot || '') + '|' + (d.endpoint || '');
+      var key = declarationKey(d);
       if (!seen[key]) { seen[key] = true; out.push(key); }
     });
     return out;
@@ -1161,7 +1510,7 @@
     var licence = $('price-licence').value.trim();
     var slot = parseInt($('price-slot').value, 10);
     var endpoint = $('price-endpoint').value.trim();
-    var amount = Number($('price-amount').value || 0);
+    var amountRaw = ($('price-amount').value || '').trim();
     var currency = $('price-currency').value.trim() || 'USDC';
     var status = $('price-declare-status');
     status.className = 'action-status';
@@ -1169,6 +1518,19 @@
     if (!licence) { status.textContent = 'A node licence is required.'; status.className = 'action-status bad'; return; }
     if (!endpoint) { status.textContent = 'An endpoint is required.'; status.className = 'action-status bad'; return; }
     if (isNaN(slot)) { status.textContent = 'The AIM slot must be a number.'; status.className = 'action-status bad'; return; }
+    /*
+     * A BLANK DECLARED PRICE IS NOT ZERO.
+     *
+     * A declaration of 0 persisted against an endpoint makes every later
+     * reconciliation nonsense - any observation is an overcharge against a
+     * price nobody set. The amount has to be typed explicitly.
+     */
+    if (amountRaw === '') {
+      status.textContent = 'A declared price is required - type the amount.';
+      status.className = 'action-status bad';
+      return;
+    }
+    var amount = Number(amountRaw);
     if (!isFinite(amount) || amount < 0) { status.textContent = 'The declared price must be zero or more.'; status.className = 'action-status bad'; return; }
 
     status.textContent = 'declaring…';
@@ -1195,50 +1557,121 @@
   }
 
   function checkPrice() {
-    var raw = $('price-target').value;
     var status = $('price-check-status');
     var box = $('price-check-result');
     status.className = 'action-status';
 
-    if (!raw) { status.textContent = 'No declaration to check yet.'; status.className = 'action-status bad'; return; }
-    var parts = raw.split('|');
-    var nodeLicence = parts[0];
-    var aimSlot = parts[1];
-    var endpoint = parts.slice(2).join('|');
-    var observed = Number($('price-observed').value || 0);
-    if (!isFinite(observed) || observed < 0) {
-      status.textContent = 'The observed price must be zero or more.';
+    // The target is resolved through the declaration's own id, never by
+    // splitting a packed 'licence|slot|endpoint' string back apart.
+    var declaration = selectedDeclaration();
+    if (!declaration) {
+      status.textContent = 'No declaration to check yet.';
       status.className = 'action-status bad';
       return;
+    }
+    var nodeLicence = declaration.nodeLicence || '';
+    var aimSlot = declaration.aimSlot === null || declaration.aimSlot === undefined ? '' : declaration.aimSlot;
+    var endpoint = declaration.endpoint || '';
+
+    /*
+     * AN EMPTY OBSERVATION IS NOT AN OBSERVATION OF ZERO.
+     *
+     * The observed field used to ship 0, so an untouched form was sent as a
+     * MEASURED price of 0 and the service returned a definite undercharge
+     * verdict. With no observation the service says 'unverified', which is
+     * the truth: nothing was observed. The parameter is simply omitted.
+     */
+    var observedRaw = ($('price-observed').value || '').trim();
+    var observed = null;
+    if (observedRaw !== '') {
+      observed = Number(observedRaw);
+      if (!isFinite(observed) || observed < 0) {
+        status.textContent = 'The observed price must be zero or more.';
+        status.className = 'action-status bad';
+        return;
+      }
     }
 
     status.textContent = 'checking…';
     var query = '?nodeLicence=' + encodeURIComponent(nodeLicence) +
       '&aimSlot=' + encodeURIComponent(aimSlot) +
-      '&endpoint=' + encodeURIComponent(endpoint) +
-      '&observed=' + encodeURIComponent(observed);
+      '&endpoint=' + encodeURIComponent(endpoint);
+    if (observed !== null) {
+      query += '&observed=' + encodeURIComponent(observed);
+    }
 
     api('/api/prices/check' + query).then(function (result) {
       clearBanners();
-      var color = stateColor(result.status);
+      var verdict = String(result.status || '').toLowerCase();
+      var color = stateColor(verdict);
       var variance = null;
       if (result.declaredPrice !== null && result.declaredPrice !== undefined &&
-          Number(result.declaredPrice) > 0) {
+          Number(result.declaredPrice) > 0 && result.observedPrice !== null &&
+          result.observedPrice !== undefined) {
         variance = pct(Number(result.observedPrice) - Number(result.declaredPrice), Number(result.declaredPrice));
       }
-      status.textContent = result.status;
-      status.className = 'action-status ' + (result.status === 'match' ? 'ok' : 'bad');
+      /*
+       * THE VERDICT FOLLOWS THE STATUS, NOT THE match FLAG.
+       *
+       * The service returns match:false with status 'unverified' when there
+       * is no declaration or no observation - that is "not checked", not
+       * "they disagree". Branching on `match` alone painted that case red
+       * and called it a disagreement.
+       */
+      var headline;
+      var statusClass;
+      if (verdict === 'match') {
+        headline = 'Prices agree';
+        statusClass = 'ok';
+      } else if (verdict === 'overcharge' || verdict === 'undercharge') {
+        headline = 'Prices disagree';
+        statusClass = 'bad';
+      } else {
+        headline = 'Not checked - no declaration or no observation';
+        statusClass = 'warn';
+      }
+      status.textContent = verdict;
+      status.className = 'action-status ' + statusClass;
+      /*
+       * THE TOLERANCE IS STATED ONLY WHEN IT WAS ACTUALLY APPLIED.
+       *
+       * The service owns the tolerance semantics and reports the tolerance
+       * it used. When nothing was compared - no declaration, or no
+       * observation - no tolerance was applied, so quoting the service
+       * default of 0% would read as a measured tolerance the operator never
+       * chose. And when the service reports no tolerance at all, the panel
+       * says so rather than inventing "0%".
+       */
+      var tolerance;
+      if (result.tolerancePct === null || result.tolerancePct === undefined) {
+        tolerance = 'not reported';
+      } else if (verdict === 'unverified') {
+        tolerance = 'not applied - nothing was compared';
+      } else {
+        tolerance = pctText(Number(result.tolerancePct)) + ' of the declared price';
+      }
+      /*
+       * An absent price is named as absent. A dash could be read as a
+       * rendered zero, and a declared price of nothing is not the same
+       * thing as a declared price of 0.
+       */
+      var declaredText = (result.declaredPrice === null || result.declaredPrice === undefined)
+        ? 'no declaration found'
+        : money(result.declaredPrice, result.currency);
+      var observedText = (result.observedPrice === null || result.observedPrice === undefined)
+        ? 'not observed'
+        : money(result.observedPrice, result.currency);
       box.innerHTML = '<div class="check-result" style="--tone:' + esc(color) + '">' +
-        '<div class="check-head">' + dot(color) + '<b>' + esc(result.match ? 'Prices agree' : 'Prices disagree') + '</b>' +
+        '<div class="check-head">' + dot(color) + '<b>' + esc(headline) + '</b>' +
         pill(result.status) + '</div>' +
         '<div class="row"><span class="k">Declared price</span><span class="v">' +
-        esc(money(result.declaredPrice, result.currency)) + '</span></div>' +
+        esc(declaredText) + '</span></div>' +
         '<div class="row"><span class="k">Observed price</span><span class="v">' +
-        esc(money(result.observedPrice, result.currency)) + '</span></div>' +
+        esc(observedText) + '</span></div>' +
         '<div class="row"><span class="k">Tolerance</span><span class="v">' +
-        esc(pctText(Number(result.tolerancePct || 0))) + ' of the declared price</span></div>' +
+        esc(tolerance) + '</span></div>' +
         '<div class="row"><span class="k">Variance</span><span class="v">' +
-        (variance === null ? 'no declared price to divide by' :
+        (variance === null ? 'no observed price to compare' :
           esc(pctText(variance)) + ' of the declared price') + '</span></div>' +
         '</div>';
     }).catch(function (err) {
@@ -1520,6 +1953,23 @@
     $('price-target').addEventListener('change', function () {
       state.selectedTarget = $('price-target').value || null;
     });
+
+    // The unlimited checkbox and the cap field are two ways of saying the
+    // same thing, so they are kept in step: ticking "unlimited" clears the
+    // cap (a cap of 0 means unlimited on the wire), and unticking it leaves
+    // the field empty so the operator has to type a cap or re-tick the box.
+    var capField = $('permit-cap');
+    var unlimitedBox = $('permit-cap-unlimited');
+    if (capField && unlimitedBox) {
+      unlimitedBox.addEventListener('change', function () {
+        if (unlimitedBox.checked) {
+          capField.value = '';
+          capField.disabled = true;
+        } else {
+          capField.disabled = false;
+        }
+      });
+    }
 
     Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (t) {
       t.addEventListener('click', function () { showTab(t.getAttribute('data-tab')); });

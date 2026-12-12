@@ -167,7 +167,11 @@ app.use(express.json({ limit: '2mb' }));
 function corsGuard(req, res, next) {
   const origin = req.headers.origin;
   if (origin && !ALLOWED_ORIGINS.has(origin)) {
-    return res.status(403).json({ error: 'Origin not allowed', origin });
+    return res.status(403).json({
+      error: 'Origin not allowed',
+      code: 'ORIGIN_NOT_ALLOWED',
+      origin,
+    });
   }
   if (origin) {
     res.setHeader('Access-Control-Allow-Origin', origin);
@@ -199,12 +203,44 @@ function bad(message, code = 'BAD_REQUEST', status = 400) {
 }
 
 function num(value, field, { min = null, max = null, integer = false } = {}) {
+  // A NUMBER IS A NUMBER, NOT A STRING THAT HAPPENS TO PARSE.
+  //
+  // Number('') is 0, Number(null) is 0 and Number(true) is 1, so an empty
+  // field silently became a zero - and a zero spend cap means UNLIMITED.
+  // A caller that sent a blank cap field got an unbounded permit. The
+  // value is now checked before it is converted.
+  if (typeof value === 'boolean') throw bad(`${field} must be a number.`);
+  if (value === null || value === undefined) throw bad(`${field} is required.`);
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (trimmed === '') throw bad(`${field} must be a number.`);
+    if (!/^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test(trimmed)) {
+      throw bad(`${field} must be a number.`);
+    }
+  }
+  if (typeof value !== 'number' && typeof value !== 'string') {
+    throw bad(`${field} must be a number.`);
+  }
   const n = Number(value);
   if (!Number.isFinite(n)) throw bad(`${field} must be a number.`);
   if (integer && !Number.isInteger(n)) throw bad(`${field} must be an integer.`);
   if (min !== null && n < min) throw bad(`${field} must be >= ${min}.`);
   if (max !== null && n > max) throw bad(`${field} must be <= ${max}.`);
   return n;
+}
+
+/**
+ * A number read from a QUERY STRING.
+ *
+ * A query parameter that is absent, or present but empty, means "not
+ * supplied" - an empty `?aimSlot=` is a blank box, not the number zero.
+ * A value that IS supplied has to be a real number, so `?limit=abc` is a
+ * client error rather than a silent default.
+ */
+function qnum(query, field, fallback, opts = {}) {
+  const raw = query?.[field];
+  if (raw === undefined || raw === null || raw === '') return fallback;
+  return num(raw, field, opts);
 }
 
 function str(value, field, { max = 500 } = {}) {
@@ -689,6 +725,14 @@ app.post('/api/deployment', requireKey, wrap(async (req, res) => {
   }
   const safeNodeUrl = validateNodeUrl(nodeUrl);
   const stored = setDeployment({ mode, nodeLicence, nodeUrl: safeNodeUrl });
+  // THE PROBE CACHE IS CLEARED WHEN THE DECLARATION CHANGES.
+  //
+  // The cache is keyed by the node URL, so a re-declaration that keeps the
+  // same URL but changes the licence would otherwise keep serving the
+  // previous answer - including the previous licence comparison - for the
+  // rest of the TTL. The declaration is what the cache describes, so
+  // changing it invalidates the cache.
+  nodeProbeCache.clear();
   // Probe immediately, so the operator learns RIGHT NOW whether the node
   // they just pointed at is actually up. Declaring a dead node is still a
   // valid declaration - the answer says so rather than pretending it is a
@@ -768,14 +812,25 @@ app.post('/api/permits', requireKey, wrap(async (req, res) => {
   if (Array.isArray(req.body?.scope)) {
     const entries = req.body.scope.filter((s) => typeof s === 'string');
     if (entries.length > 32) throw bad('scope must have at most 32 entries.');
+    if (entries.length === 0) {
+      throw bad('scope must name at least one capability. An empty scope grants nothing.');
+    }
     for (const entry of entries) {
+      if (!entry.trim()) throw bad('a scope entry must not be empty.');
       if (entry.length > 64) throw bad('each scope entry must be at most 64 characters.');
     }
     scope = entries;
   }
   const expiryAt = str(req.body?.expiryAt, 'expiryAt', { max: 60 });
   if (Number.isNaN(Date.parse(expiryAt))) throw bad('expiryAt must be an ISO date.');
-  const spendCap = num(req.body?.spendCap ?? 0, 'spendCap', { min: 0 });
+  // A CAP OF 0 MEANS UNLIMITED, SO THE VALUE MUST BE EXPLICIT.
+  //
+  // An absent field falls back to 0, which is a deliberate "no cap". An
+  // explicit null is not the same as an absent field - it is a value the
+  // caller sent - so it is refused rather than silently read as unlimited.
+  const spendCap = req.body?.spendCap === undefined
+    ? 0
+    : num(req.body.spendCap, 'spendCap', { min: 0 });
   const currency = req.body?.currency == null ? 'USDC' : str(req.body.currency, 'currency', { max: 16 });
   const note = req.body?.note == null ? null : str(req.body.note, 'note', { max: 500 });
   res.status(201).json(createPermit({ agentId, aimSlot, endpoint, scope, expiryAt, spendCap, currency, note }));
@@ -784,8 +839,9 @@ app.post('/api/permits', requireKey, wrap(async (req, res) => {
 app.get('/api/permits', wrap(async (req, res) => {
   res.json({
     permits: listPermits({
-      agentId: req.query.agentId ?? null,
-      status: req.query.status ?? null,
+      agentId: req.query.agentId === undefined || req.query.agentId === '' ? null : String(req.query.agentId),
+      status: req.query.status === undefined || req.query.status === '' ? null : String(req.query.status),
+      limit: qnum(req.query, 'limit', 200, { integer: true, min: 1, max: 1000 }),
     }),
   });
 }));
@@ -803,9 +859,19 @@ app.post('/api/permits/:id/revoke', requireKey, wrap(async (req, res) => {
 }));
 
 app.get('/api/permits/:id/check', wrap(async (req, res) => {
-  const amount = req.query.amount !== undefined ? num(req.query.amount, 'amount', { min: 0 }) : 0;
+  const amount = qnum(req.query, 'amount', 0, { min: 0 });
   const method = String(req.query.method ?? 'GET').toUpperCase();
-  const result = checkPermit(req.params.id, { method, amount });
+  // THE PROBE MAY ASK ABOUT THE SLOT AND ENDPOINT THE PERMIT WAS GRANTED
+  // FOR.
+  //
+  // The check route used to accept only a method and an amount, so a caller
+  // asking "is this permit good?" got an answer that never looked at the
+  // slot or the endpoint - the very things the permit binds. A caller that
+  // wants the binding tested now passes them; a caller that does not gets
+  // the unscoped answer, exactly as before.
+  const aimSlot = qnum(req.query, 'aimSlot', null, { integer: true, min: 0 });
+  const endpoint = req.query.endpoint ? String(req.query.endpoint) : null;
+  const result = checkPermit(req.params.id, { method, amount, aimSlot, endpoint });
   if (!result.permit) throw bad('No such permit.', 'NOT_FOUND', 404);
   res.json(result);
 }));
@@ -822,6 +888,34 @@ app.post('/api/outcomes', requireKey, wrap(async (req, res) => {
   if (permitId) {
     const permit = getPermit(permitId);
     if (!permit) throw bad(`No permit "${permitId}".`, 'NOT_FOUND', 404);
+    // THE PERMIT MUST ACTUALLY BACK THIS RECEIPT.
+    //
+    // A receipt could name a permit that had been revoked, one that had
+    // expired, or one belonging to a DIFFERENT agent - and the receipt
+    // would be signed and stored all the same. The evidence would then
+    // point at an authority that was not there.
+    if (permit.status !== 'active') {
+      throw bad(
+        `Permit ${permitId} is ${permit.status}, so it cannot back a receipt.`,
+        'PERMIT_NOT_ACTIVE',
+        409,
+      );
+    }
+    if (!Number.isFinite(Date.parse(permit.expiryAt))
+        || Date.parse(permit.expiryAt) <= Date.now()) {
+      throw bad(
+        `Permit ${permitId} has expired, so it cannot back a receipt.`,
+        'PERMIT_EXPIRED',
+        409,
+      );
+    }
+    if (permit.agentId !== agentId) {
+      throw bad(
+        `Permit ${permitId} was issued to agent ${permit.agentId}, not ${agentId}.`,
+        'PERMIT_AGENT_MISMATCH',
+        409,
+      );
+    }
   }
   // The witness role travels with every receipt, including one attested
   // directly rather than through the AIM call path.
@@ -840,19 +934,54 @@ app.post('/api/outcomes', requireKey, wrap(async (req, res) => {
       409,
     );
   }
+  // EVERY STORED FIELD IS TYPED AND BOUNDED.
+  //
+  // These values are signed into the attestation, written to SQLite and
+  // rendered in the add-on, so an unbounded string is a storage and
+  // display problem as well as an evidence one.
+  const optStr = (value, field, max) => {
+    if (value === null || value === undefined) return null;
+    if (typeof value !== 'string') throw bad(`${field} must be a string.`);
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    if (trimmed.length > max) throw bad(`${field} must be at most ${max} characters.`);
+    return trimmed;
+  };
+  const optNum = (value, field) => {
+    if (value === null || value === undefined) return null;
+    return num(value, field, { min: 0 });
+  };
+  const nodeLicence = optStr(body.nodeLicence, 'nodeLicence', 120);
+  const aimSlot = body.aimSlot === null || body.aimSlot === undefined
+    ? null
+    : num(body.aimSlot, 'aimSlot', { integer: true, min: 0 });
+  const endpoint = optStr(body.endpoint, 'endpoint', 200);
+  const method = optStr(body.method, 'method', 10);
+  if (method && !/^[A-Z]+$/.test(method.toUpperCase())) {
+    throw bad('method must be an HTTP method name.');
+  }
+  const requestHash = optStr(body.requestHash, 'requestHash', 128);
+  const resultHash = optStr(body.resultHash, 'resultHash', 128);
+  const priceDeclared = optNum(body.priceDeclared, 'priceDeclared');
+  const priceCharged = optNum(body.priceCharged, 'priceCharged');
+  const currency = optStr(body.currency, 'currency', 16);
+  const txId = optStr(body.txId, 'txId', 128);
+  if (body.paymentRequired !== undefined && typeof body.paymentRequired !== 'boolean') {
+    throw bad('paymentRequired must be a boolean.');
+  }
   res.status(201).json(createOutcome({
     agentId,
     permitId,
-    nodeLicence: body.nodeLicence ?? null,
-    aimSlot: body.aimSlot ?? undefined,
-    endpoint: body.endpoint ?? null,
-    method: body.method ?? null,
-    requestHash: body.requestHash ?? null,
-    resultHash: body.resultHash ?? null,
-    priceDeclared: body.priceDeclared ?? null,
-    priceCharged: body.priceCharged ?? null,
-    currency: body.currency ?? null,
-    txId: body.txId ?? null,
+    nodeLicence,
+    aimSlot,
+    endpoint,
+    method,
+    requestHash,
+    resultHash,
+    priceDeclared,
+    priceCharged,
+    currency,
+    txId,
     paymentRequired: body.paymentRequired ?? false,
     witnessMode: deployment.mode,
     witnessNodeLicence: deployment.mode === 'node' ? (deployment.nodeLicence ?? body.nodeLicence ?? null) : null,
@@ -861,12 +990,18 @@ app.post('/api/outcomes', requireKey, wrap(async (req, res) => {
 }));
 
 app.get('/api/outcomes', wrap(async (req, res) => {
+  // A BLANK FILTER IS NO FILTER.
+  //
+  // `?agentId=` used to be passed through as an empty string and matched
+  // the empty string, so the list came back empty and looked like there
+  // were no outcomes at all. A blank box means "not filtering".
+  const filter = (value) => (value === undefined || value === null || value === '' ? null : String(value));
   res.json({
     outcomes: listOutcomes({
-      agentId: req.query.agentId ?? null,
-      permitId: req.query.permitId ?? null,
-      nodeLicence: req.query.nodeLicence ?? null,
-      limit: req.query.limit !== undefined ? num(req.query.limit, 'limit', { integer: true, min: 1, max: 1000 }) : 200,
+      agentId: filter(req.query.agentId),
+      permitId: filter(req.query.permitId),
+      nodeLicence: filter(req.query.nodeLicence),
+      limit: qnum(req.query, 'limit', 200, { integer: true, min: 1, max: 1000 }),
     }),
   });
 }));
@@ -880,7 +1015,13 @@ app.get('/api/outcomes/:id', wrap(async (req, res) => {
 app.get('/api/outcomes/:id/verify', wrap(async (req, res) => {
   const outcome = getOutcome(req.params.id);
   if (!outcome) throw bad('No such outcome.', 'NOT_FOUND', 404);
-  res.json(verifyAttestation(outcome.attestation));
+  // THE RECEIPT MUST BE SIGNED BY THIS SERVICE'S IDENTITY.
+  //
+  // A signature verifies against the key carried inside the payload, so
+  // without this check any key at all would "verify" the receipt. Attestor
+  // signs every receipt with its own identity, so that identity is the
+  // expected signer.
+  res.json(verifyAttestation(outcome.attestation, { expectedSigner: identity.publicKeyB64 }));
 }));
 
 // ---------------------------------------------------------------------------
@@ -1144,7 +1285,20 @@ async function runAimCall(req, res) {
   }, identity);
 
   if (observed && check.permit.spendCap > 0) {
-    addSpend(permitId, observed);
+    // The cost is already a fact - the node charged it - so it is recorded
+    // even when it breaches the cap, and the breach is flagged in the
+    // chain rather than hidden.
+    try {
+      addSpend(permitId, observed, { recordBreach: true });
+    } catch (err) {
+      // The counter could not move, but the receipt above still stands and
+      // the reason is recorded so the gap is visible rather than silent.
+      audit('permit.spend_failed', 'attestor', {
+        permitId,
+        amount: observed,
+        reason: err.message,
+      });
+    }
   }
 
   res.json({
@@ -1212,20 +1366,18 @@ app.get('/api/prices/declared', wrap(async (req, res) => {
   res.json({
     declarations: listPriceDeclarations({
       nodeLicence: req.query.nodeLicence ?? null,
-      aimSlot: req.query.aimSlot !== undefined ? num(req.query.aimSlot, 'aimSlot', { integer: true, min: 0 }) : null,
+      aimSlot: qnum(req.query, 'aimSlot', null, { integer: true, min: 0 }),
       endpoint: req.query.endpoint ?? null,
     }),
   });
 }));
 
 app.get('/api/prices/check', wrap(async (req, res) => {
-  const observed = req.query.observed !== undefined ? num(req.query.observed, 'observed', { min: 0 }) : null;
-  const tolerancePct = req.query.tolerancePct !== undefined
-    ? num(req.query.tolerancePct, 'tolerancePct', { min: 0, max: 100 })
-    : 0;
+  const observed = qnum(req.query, 'observed', null, { min: 0 });
+  const tolerancePct = qnum(req.query, 'tolerancePct', 0, { min: 0, max: 100 });
   res.json(reconcilePrice({
     nodeLicence: req.query.nodeLicence ?? null,
-    aimSlot: req.query.aimSlot !== undefined ? num(req.query.aimSlot, 'aimSlot', { integer: true, min: 0 }) : null,
+    aimSlot: qnum(req.query, 'aimSlot', null, { integer: true, min: 0 }),
     endpoint: req.query.endpoint ?? null,
     observed,
     tolerancePct,
@@ -1284,9 +1436,7 @@ app.get('/api/proof-of-work', wrap(async (req, res) => {
 // ---------------------------------------------------------------------------
 
 app.get('/api/audit', wrap(async (req, res) => {
-  const limit = req.query.limit !== undefined
-    ? num(req.query.limit, 'limit', { integer: true, min: 1, max: 1000 })
-    : 200;
+  const limit = qnum(req.query, 'limit', 200, { integer: true, min: 1, max: 1000 });
   const rows = db
     .prepare('SELECT * FROM audit ORDER BY seq DESC LIMIT ?')
     .all(limit)
@@ -1368,9 +1518,16 @@ app.use((req, res) => {
 
 app.use((err, req, res, next) => { // eslint-disable-line no-unused-vars
   if (!res.headersSent) {
-    res.status(err.status || 500).json({
-      error: err.message || 'Internal error',
-      code: err.code || 'INTERNAL',
+    // MALFORMED JSON IS A CLIENT ERROR, NOT AN INTERNAL ONE.
+    //
+    // A body-parser parse failure arrives with status 400 and no `code`,
+    // so it used to be reported as code 'INTERNAL' - a 400 that claimed to
+    // be a server fault. It is now named for what it is.
+    const isParseError = err.type === 'entity.parse.failed'
+      || (err instanceof SyntaxError && 'body' in err);
+    res.status(isParseError ? 400 : (err.status || 500)).json({
+      error: isParseError ? 'The request body is not valid JSON.' : (err.message || 'Internal error'),
+      code: isParseError ? 'BAD_JSON' : (err.code || 'INTERNAL'),
     });
   }
 });

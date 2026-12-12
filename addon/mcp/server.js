@@ -19,10 +19,13 @@
  *    SURFACING a `402 Payment Required` as a PRICE OBSERVATION. Every tool
  *    that touches pricing reads and reconciles prices; it never pays.
  *
- * The agent-facing surface is read-and-record. Read-only tools work without
- * a credential; the three mutating tools (issue a permit, revoke a permit,
- * record an attested outcome) require an API key and say so when it is
- * missing.
+ * The agent-facing surface is read-and-record. Nine read-only tools work
+ * without a credential. SEVEN tools require an API key, because the API
+ * authenticates the call before it will act on it: register an agent, issue
+ * a permit, revoke a permit, record an attested outcome, call an AIM node
+ * under a permit, set the deployment role, and produce a disclosure. They
+ * say so when the key is missing, and a stale key is re-read from the key
+ * file and retried once before the call is reported as failed.
  */
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -40,10 +43,12 @@ const API_BASE = process.env.ATTESTOR_API_BASE || 'http://127.0.0.1:8850';
 /**
  * THE KEY.
  *
- * The MCP server needs an API key for its mutating tools. The key is NOT
- * embedded in the Mosaic plugin registration - that file is world-readable
- * inside the app's profile and gets copied around during support. Instead
- * the key is read at startup from a local, machine-only file:
+ * The MCP server needs an API key for the seven tools that require one
+ * (the registration, permit issue/revoke, attestation, AIM call, deployment
+ * declaration and disclosure). The key is NOT embedded in the Mosaic plugin
+ * registration - that file is world-readable inside the app's profile and
+ * gets copied around during support. Instead the key is read at startup
+ * from a local, machine-only file:
  *
  *   data/mcp-key.json   { "key": "att_…" }
  *
@@ -52,6 +57,18 @@ const API_BASE = process.env.ATTESTOR_API_BASE || 'http://127.0.0.1:8850';
  */
 function readLocalKey() {
   if (process.env.ATTESTOR_API_KEY) return process.env.ATTESTOR_API_KEY;
+  return readKeyFile();
+}
+
+/**
+ * Read the key from the on-disk key file ONLY (no environment override).
+ *
+ * This is what the self-heal path uses. The environment override is a
+ * deliberate operator choice that stays in force; but when the API rejects
+ * the credential in use, the key file is the one place that may hold a
+ * freshly issued key for this integration.
+ */
+function readKeyFile() {
   // mcp-key.json is the key issued for THIS integration; api-key.json is the
   // project's own machine key and is the next-best local fallback.
   for (const name of ['mcp-key.json', 'api-key.json']) {
@@ -67,7 +84,7 @@ function readLocalKey() {
   return '';
 }
 
-const API_KEY = readLocalKey();
+let API_KEY = readLocalKey();
 
 /**
  * PROVENANCE.
@@ -83,10 +100,13 @@ let requestCounter = 0;
  * The shared HTTP helper - the one place every tool call passes through.
  *
  * On a failure the API answers `{ error, code }`; that error is re-thrown
- * with the code attached so the tool can render the API's own message and
- * code rather than an opaque exception.
+ * with the code AND the HTTP status attached, so the tool can render the
+ * API's own message, code and status rather than an opaque exception.
+ *
+ * `withStatus: true` returns `{ status, payload }` instead of the payload
+ * alone, for the tools that must report the HTTP status of the check.
  */
-async function api(pathname, { method = 'GET', body = null, requireKey } = {}) {
+async function api(pathname, { method = 'GET', body = null, requireKey, withStatus = false } = {}) {
   const needsKey = requireKey ?? method !== 'GET';
   if (needsKey && !API_KEY) {
     const err = new Error(
@@ -123,7 +143,24 @@ async function api(pathname, { method = 'GET', body = null, requireKey } = {}) {
     throw err;
   }
 
-  const raw = await response.text();
+  // READING THE BODY IS ALSO A ROUND TRIP, and it can fail on its own: a
+  // connection reset mid-body leaves a response with status headers and no
+  // payload. That is not a refusal by the API - the API never finished
+  // answering - so it is reported as UNREACHABLE, not as an HTTP error.
+  let raw;
+  try {
+    raw = await response.text();
+  } catch (cause) {
+    const err = new Error(
+      `The Attestor API at ${API_BASE} answered with HTTP ${response.status} but the response body ` +
+        `could not be read (${cause?.message ?? 'connection reset'}). The API did not complete the ` +
+        'answer, so this is treated as unreachable rather than as a refusal.',
+    );
+    err.code = 'UNREACHABLE';
+    err.status = response.status;
+    throw err;
+  }
+
   let payload;
   try {
     payload = raw ? JSON.parse(raw) : null;
@@ -132,12 +169,99 @@ async function api(pathname, { method = 'GET', body = null, requireKey } = {}) {
   }
 
   if (!response.ok) {
+    // SELF-HEAL A DEAD KEY, ONCE.
+    //
+    // A revoked key, or a key from a database that was reset, makes every
+    // key-requiring call fail with 401/403 BAD_CREDENTIAL. The key file is
+    // re-read and the call is retried exactly once with whatever it holds
+    // now. If the key cannot be recovered, that is said plainly instead of
+    // the caller being left to guess why a permission failed.
+    if (
+      (response.status === 401 || response.status === 403) &&
+      (payload?.code === 'BAD_CREDENTIAL' || payload?.code === 'NO_CREDENTIAL')
+    ) {
+      const healed = healKey();
+      if (healed) {
+        headers.Authorization = `Bearer ${API_KEY}`;
+        let retry;
+        try {
+          retry = await fetch(`${API_BASE}${pathname}`, {
+            method,
+            headers,
+            body: body === null ? undefined : JSON.stringify(body),
+          });
+        } catch (cause) {
+          const err = new Error(
+            `Could not reach the Attestor API at ${API_BASE} on the retry (${cause?.message ?? 'network error'}). ` +
+              'Start it with `npm run api` in the Attestor project.',
+          );
+          err.code = 'UNREACHABLE';
+          throw err;
+        }
+        let retryRaw;
+        try {
+          retryRaw = await retry.text();
+        } catch (cause) {
+          const err = new Error(
+            `The Attestor API at ${API_BASE} answered with HTTP ${retry.status} but the response body ` +
+              `could not be read on the retry (${cause?.message ?? 'connection reset'}).`,
+          );
+          err.code = 'UNREACHABLE';
+          err.status = retry.status;
+          throw err;
+        }
+        let retryPayload;
+        try {
+          retryPayload = retryRaw ? JSON.parse(retryRaw) : null;
+        } catch {
+          retryPayload = { error: retryRaw };
+        }
+        if (retry.ok) {
+          return withStatus ? { status: retry.status, payload: retryPayload } : retryPayload;
+        }
+        const retryErr = new Error(
+          retryPayload?.error || `Attestor API returned HTTP ${retry.status}`,
+        );
+        retryErr.code = retryPayload?.code || 'HTTP_ERROR';
+        retryErr.status = retry.status;
+        // The retry used the key from the key file and the API refused it
+        // too, so the credential is dead in BOTH places. Say so, rather than
+        // leaving the caller to guess which of the two rejected it.
+        if (retryErr.code === 'BAD_CREDENTIAL' || retryErr.code === 'NO_CREDENTIAL') {
+          retryErr.message +=
+            ' The key in data/mcp-key.json was refused as well, so the credential could not be ' +
+            'recovered. Run `node addon/mcp/setup.js` in the Attestor project to issue a fresh one.';
+        }
+        throw retryErr;
+      }
+      const err = new Error(
+        (payload?.error || 'The Attestor API rejected this integration\'s API key.') +
+          ' The key could not be recovered: no live key was found in data/mcp-key.json. ' +
+          'Run `node addon/mcp/setup.js` in the Attestor project to issue a fresh one.',
+      );
+      err.code = payload?.code || 'BAD_CREDENTIAL';
+      err.status = response.status;
+      throw err;
+    }
     const err = new Error(payload?.error || `Attestor API returned HTTP ${response.status}`);
     err.code = payload?.code || 'HTTP_ERROR';
     err.status = response.status;
     throw err;
   }
-  return payload;
+  return withStatus ? { status: response.status, payload } : payload;
+}
+
+/**
+ * Re-read the key file and adopt a live key if it holds one.
+ *
+ * Returns true when the credential in use changed, false when it could not
+ * be recovered. The key value itself is never returned or logged.
+ */
+function healKey() {
+  const fresh = readKeyFile();
+  if (!fresh || fresh === API_KEY) return false;
+  API_KEY = fresh;
+  return true;
 }
 
 /**
@@ -155,6 +279,7 @@ async function run(body) {
           text: [
             'ATTESTOR CALL FAILED - no data was returned.',
             `  code   : ${err.code ?? 'HTTP_ERROR'}`,
+            `  status : ${err.status ?? 'n/a'}`,
             `  message: ${err.message}`,
             '',
             'Attestor never moves money; nothing was paid, settled or transferred.',
@@ -201,8 +326,8 @@ server.tool(
   'attestor_permit_check',
   "Read-only: whether a permit currently authorises an action. Returns the permitted verdict, the reason behind it and the remaining spend against the permit's cap. It changes nothing.",
   {
-    permitId: z.string().describe('Permit id, e.g. pmt_… .'),
-    method: z.string().optional().describe('HTTP method the action would use; scope is checked against it (default GET, which needs "read").'),
+    permitId: z.string().min(1).max(80).describe('Permit id, e.g. pmt_… .'),
+    method: z.string().max(20).optional().describe('HTTP method the action would use; scope is checked against it (default GET, which needs "read").'),
     amount: z.number().min(0).optional().describe('Amount the action would spend; checked against the permit spend cap (default 0).'),
   },
   async ({ permitId, method, amount }) =>
@@ -233,20 +358,31 @@ server.tool(
 
 server.tool(
   'attestor_verify_attestation',
-  'Read-only: verifies a signed outcome attestation and reports whether it is valid, the reason, and the signer. It changes nothing.',
+  'Read-only: verifies a signed outcome attestation and reports whether it is valid, the reason, the signer, the HTTP status of the check, and the kind of witness evidence that was signed. It changes nothing.',
   {
-    outcomeId: z.string().describe('Outcome id, e.g. out_… .'),
+    outcomeId: z.string().min(1).describe('Outcome id, e.g. out_… .'),
   },
   async ({ outcomeId }) =>
     run(async () => {
-      const v = await api(`/api/outcomes/${encodeURIComponent(outcomeId)}/verify`);
-      return [
+      const { status, payload: v } = await api(`/api/outcomes/${encodeURIComponent(outcomeId)}/verify`, {
+        withStatus: true,
+      });
+      const wit = v.witness ?? null;
+      const lines = [
         `Attestation for outcome ${outcomeId}: ${v.valid ? 'VALID' : 'NOT VALID'} - reason ${v.reason}.`,
         `Signer: ${v.signer ?? 'n/a'}.`,
+        `HTTP status: ${status}.`,
+        `Witness mode: ${wit?.mode ?? 'n/a'}${wit?.nodeLicence ? ` (node licence ${wit.nodeLicence})` : ''}` +
+          `${wit?.declared === false ? ' (role not explicitly declared)' : ''}.`,
+        `Evidence kind: ${v.evidenceKind ?? 'n/a'}.`,
+      ];
+      if (v.caveat) lines.push(`Caveat: ${v.caveat}`);
+      lines.push(
         '',
         'Verification reads the signature and the audit chain; it does not alter either. ' +
           'Attestor never moves money.',
-      ].join('\n');
+      );
+      return lines.join('\n');
     }),
 );
 
@@ -254,9 +390,9 @@ server.tool(
   'attestor_receipts',
   'Read-only: lists attested outcomes (receipts), optionally filtered by agent, permit or node licence. Each row carries the endpoint, the prices declared and charged, and the chain hash. It changes nothing.',
   {
-    agentId: z.string().optional().describe('Restrict to one agent id.'),
-    permitId: z.string().optional().describe('Restrict to one permit id.'),
-    nodeLicence: z.string().optional().describe('Restrict to one node licence.'),
+    agentId: z.string().min(1).max(80).optional().describe('Restrict to one agent id.'),
+    permitId: z.string().min(1).max(80).optional().describe('Restrict to one permit id.'),
+    nodeLicence: z.string().min(1).max(200).optional().describe('Restrict to one node licence.'),
     limit: z.number().int().min(1).max(1000).optional().describe('Maximum rows to return (default 200).'),
   },
   async ({ agentId, permitId, nodeLicence, limit }) =>
@@ -293,10 +429,10 @@ server.tool(
   'attestor_price_check',
   'Read-only: reconciles an observed price against the price a node licence declared for a slot and endpoint, and reports match, overcharge, undercharge or unverified. It reads and reconciles prices only - it never pays, settles or transfers anything.',
   {
-    nodeLicence: z.string().describe('Node licence the price was observed against.'),
-    aimSlot: z.number().int().describe('HyperCycle AIM slot index.'),
-    endpoint: z.string().describe('Endpoint path the price was observed for, e.g. /predict.'),
-    observed: z.number().describe('The price actually observed.'),
+    nodeLicence: z.string().min(1).describe('Node licence the price was observed against.'),
+    aimSlot: z.number().int().min(0).describe('HyperCycle AIM slot index.'),
+    endpoint: z.string().min(1).describe('Endpoint path the price was observed for, e.g. /predict.'),
+    observed: z.number().min(0).describe('The price actually observed.'),
     tolerancePct: z.number().min(0).max(100).optional().describe('Percentage tolerance around the declared price (default 0, an exact match).'),
   },
   async ({ nodeLicence, aimSlot, endpoint, observed, tolerancePct }) =>
@@ -326,9 +462,19 @@ server.tool(
   'attestor_proof_of_work',
   'Read-only: the proof-of-n²-work EVIDENCE PACK for a node licence over a time window - uptime, computation, reputation and chain corroboration. This pack corroborates the operator\'s own performance claim; it does NOT compute the HyperCycle tilling score, and no tilling score may be derived from it. It changes nothing.',
   {
-    nodeLicence: z.string().describe('Node licence to examine.'),
-    from: z.string().optional().describe('Window start (ISO date/time).'),
-    to: z.string().optional().describe('Window end (ISO date/time).'),
+    nodeLicence: z.string().min(1).max(200).describe('Node licence to examine.'),
+    from: z
+      .string()
+      .max(60)
+      .refine((v) => !Number.isNaN(Date.parse(v)), 'from must be a parseable date')
+      .optional()
+      .describe('Window start (ISO date/time).'),
+    to: z
+      .string()
+      .max(60)
+      .refine((v) => !Number.isNaN(Date.parse(v)), 'to must be a parseable date')
+      .optional()
+      .describe('Window end (ISO date/time).'),
   },
   async ({ nodeLicence, from, to }) =>
     run(async () => {
@@ -393,21 +539,41 @@ server.tool(
 );
 
 // ---------------------------------------------------------------------------
-// Mutating tools
+// Tools that require an API key
+//
+// These are the tools whose routes the API puts behind the bearer check.
+// Attestor discloses what it needs one for: it authenticates a call before
+// it will act on it, and it hands out a signature. Seven of the sixteen
+// tools need a credential; the other nine are read-only and need none.
+// (attestor_agents and attestor_deployment are read-only and sit further
+// down this file, next to the tools whose results they explain.)
 // ---------------------------------------------------------------------------
 
 server.tool(
   'attestor_permit_issue',
   'MUTATES STATE: issues a scoped permit for an agent, creating a NEW grant of authority (aim slot, endpoint, scope, expiry, spend cap). The agent may then act only within that scope. Requires an API key. Attestor never moves money - the spend cap is a limit on authority, not a payment.',
   {
-    agentId: z.string().describe('Agent the permit is issued to.'),
-    aimSlot: z.number().int().describe('HyperCycle AIM slot index the permit covers.'),
-    endpoint: z.string().describe('Endpoint path the permit covers, e.g. /predict.'),
-    scope: z.array(z.string()).describe('Scope entries the permit grants, e.g. ["read","write"].'),
-    expiryAt: z.string().describe('Expiry timestamp (ISO 8601).'),
-    spendCap: z.number().describe('Spend cap in the currency; 0 means unlimited.'),
-    currency: z.string().optional().describe('Currency of the spend cap (default USDC).'),
-    note: z.string().optional().describe('Why this permit was issued.'),
+    agentId: z.string().min(1).describe('Agent the permit is issued to.'),
+    aimSlot: z.number().int().min(0).describe('HyperCycle AIM slot index the permit covers.'),
+    endpoint: z
+      .string()
+      .min(1)
+      .max(200)
+      .describe('Endpoint path the permit covers, e.g. /predict.'),
+    scope: z
+      .array(z.string().min(1).max(64))
+      .min(1)
+      .max(32)
+      .describe('Scope entries the permit grants, e.g. ["read","write"]. At least one entry, at most 32.'),
+    expiryAt: z
+      .string()
+      .min(1)
+      .max(60)
+      .refine((v) => !Number.isNaN(Date.parse(v)), 'expiryAt must be a parseable ISO 8601 date')
+      .describe('Expiry timestamp (ISO 8601), e.g. 2028-01-01T00:00:00Z.'),
+    spendCap: z.number().min(0).describe('Spend cap in the currency; 0 means unlimited.'),
+    currency: z.string().min(1).max(16).optional().describe('Currency of the spend cap (default USDC).'),
+    note: z.string().max(500).optional().describe('Why this permit was issued.'),
   },
   async ({ agentId, aimSlot, endpoint, scope, expiryAt, spendCap, currency, note }) =>
     run(async () => {
@@ -444,7 +610,7 @@ server.tool(
   'attestor_permit_revoke',
   'MUTATES STATE: revokes a permit. Revocation is IMMEDIATE and IRREVERSIBLE - once revoked the permit no longer authorises anything and cannot be reinstated. Requires an API key. Attestor never moves money.',
   {
-    permitId: z.string().describe('Permit id to revoke.'),
+    permitId: z.string().min(1).max(80).describe('Permit id to revoke.'),
   },
   async ({ permitId }) =>
     run(async () => {
@@ -467,18 +633,18 @@ server.tool(
   'attestor_attest_outcome',
   'MUTATES STATE: records an attested outcome against a permit - the result of one action an agent took under a scoped permit - and returns the signed attestation. Requires an API key. Attestor never moves money: any prices recorded here are price OBSERVATIONS, and a 402 Payment Required is surfaced as a price observation, never paid.',
   {
-    agentId: z.string().describe('Agent that performed the action.'),
-    permitId: z.string().describe('Permit the action was performed under.'),
-    nodeLicence: z.string().describe('Node licence that served the action.'),
-    aimSlot: z.number().int().describe('HyperCycle AIM slot index used.'),
-    endpoint: z.string().describe('Endpoint that was called, e.g. /predict.'),
-    method: z.string().describe('HTTP method of the action, e.g. POST.'),
-    requestHash: z.string().optional().describe('Hash of the request, if known.'),
-    resultHash: z.string().optional().describe('Hash of the result, if known.'),
-    priceDeclared: z.number().optional().describe('Price the node declared for the action.'),
-    priceCharged: z.number().optional().describe('Price actually observed as charged.'),
-    currency: z.string().optional().describe('Currency of the recorded prices (default USDC).'),
-    txId: z.string().optional().describe('External transaction id, if one exists.'),
+    agentId: z.string().min(1).max(80).describe('Agent that performed the action.'),
+    permitId: z.string().min(1).max(80).describe('Permit the action was performed under.'),
+    nodeLicence: z.string().min(1).max(200).describe('Node licence that served the action.'),
+    aimSlot: z.number().int().min(0).describe('HyperCycle AIM slot index used.'),
+    endpoint: z.string().min(1).describe('Endpoint that was called, e.g. /predict.'),
+    method: z.string().min(1).describe('HTTP method of the action, e.g. POST.'),
+    requestHash: z.string().max(200).optional().describe('Hash of the request, if known.'),
+    resultHash: z.string().max(200).optional().describe('Hash of the result, if known.'),
+    priceDeclared: z.number().min(0).optional().describe('Price the node declared for the action.'),
+    priceCharged: z.number().min(0).optional().describe('Price actually observed as charged.'),
+    currency: z.string().min(1).max(16).optional().describe('Currency of the recorded prices (default USDC).'),
+    txId: z.string().max(200).optional().describe('External transaction id, if one exists.'),
     paymentRequired: z
       .boolean()
       .optional()
@@ -519,6 +685,12 @@ server.tool(
         },
       });
       const att = o.attestation ?? {};
+      const wit = o.witness ?? att.payload?.witness ?? {};
+      const evidenceKind = wit.mode === 'node'
+        ? 'node-side: the operator\'s own instance attesting to what it executed'
+        : wit.mode === 'buyer'
+          ? 'buyer-side: the buyer\'s instance attesting to what the node returned to it'
+          : 'n/a';
       const body = [
         `Outcome ${o.id} recorded and attested.`,
         `  agent      : ${o.agentId ?? args.agentId}`,
@@ -527,6 +699,11 @@ server.tool(
         `  slot       : ${o.aimSlot ?? args.aimSlot}  ${o.method ?? args.method} ${o.endpoint ?? args.endpoint}`,
         `  chain hash : ${o.chainHash ?? 'n/a'}`,
         `  attestation: algorithm ${att.algorithm ?? 'n/a'}, signed at ${att.signedAt ?? 'n/a'}`,
+        `  signature  : ${att.signature ?? 'n/a'}`,
+        `  witness    : ${wit.mode ?? 'n/a'}${wit.nodeLicence ? ` (node licence ${wit.nodeLicence})` : ''}` +
+          `${wit.declared === false ? ' (role not explicitly declared)' : ''}`,
+        `  evidence   : ${evidenceKind}`,
+        `  payload    : ${att.payload ? JSON.stringify(att.payload) : 'n/a'}`,
       ];
       if (o.priceDeclared !== undefined || o.priceCharged !== undefined) {
         body.push(
@@ -552,11 +729,22 @@ server.tool(
   'attestor_call_aim',
   'MUTATES STATE: calls a HyperCycle AIM node THROUGH the permit check, so enforcement is not optional. Attestor verifies the permit first, then calls the node, then records the outcome and signs the attestation - the receipt is produced by construction rather than asserted afterwards. Requires an API key. Attestor never moves money: a 402 Payment Required is surfaced as a price OBSERVATION, never paid, and the node is not settled with.',
   {
-    permitId: z.string().describe('Permit that must authorise this call. If it does not, the call is refused and nothing reaches the node.'),
-    nodeUrl: z.string().optional().describe('Base URL of the AIM node, e.g. http://127.0.0.1:8080. OPTIONAL when this instance is a node-side witness: it then defaults to the node it declared, so the operator configures the node once.'),
-    nodeLicence: z.string().optional().describe('Node licence that serves the action. OPTIONAL when this instance is a node-side witness: it then defaults to the declared licence. In node mode a licence other than the declared one is refused with DEPLOYMENT_MISMATCH.'),
-    aimSlot: z.number().int().describe('HyperCycle AIM slot index to call.'),
-    endpoint: z.string().describe('Endpoint path, e.g. /predict.'),
+    permitId: z.string().min(1).max(80).describe('Permit that must authorise this call. If it does not, the call is refused and nothing reaches the node.'),
+    nodeUrl: z.string().min(1).max(300).optional().describe('Base URL of the AIM node, e.g. http://127.0.0.1:8080. OPTIONAL when this instance is a node-side witness: it then defaults to the node it declared, so the operator configures the node once.'),
+    nodeLicence: z.string().min(1).max(200).optional().describe('Node licence that serves the action. OPTIONAL when this instance is a node-side witness: it then defaults to the declared licence. In node mode a licence other than the declared one is refused with DEPLOYMENT_MISMATCH.'),
+    aimSlot: z.number().int().min(0).describe('HyperCycle AIM slot index to call.'),
+    endpoint: z
+      .string()
+      .min(1)
+      .refine((v) => v.startsWith('/'), 'endpoint must start with "/"')
+      .refine((v) => !v.includes('//'), 'endpoint must not contain "//"')
+      .refine((v) => !v.includes('..'), 'endpoint must not contain ".."')
+      .refine((v) => !v.includes('%'), 'endpoint must not be percent-encoded')
+      .refine((v) => !v.includes('?'), 'endpoint must not contain a query string')
+      .refine((v) => !v.includes('#'), 'endpoint must not contain a fragment')
+      .refine((v) => !v.includes('\\'), 'endpoint must not contain a backslash')
+      .refine((v) => v.length <= 200, 'endpoint must be at most 200 characters')
+      .describe('Endpoint path, e.g. /predict.'),
     method: z.string().optional().describe('HTTP method (default POST).'),
     payload: z.record(z.string(), z.unknown()).optional().describe('Request body as an object.'),
     timeoutMs: z.number().int().min(1000).max(120000).optional().describe('Call timeout in ms (default 15000).'),
@@ -628,9 +816,9 @@ server.tool(
   'attestor_agent_register',
   'MUTATES STATE: registers an agent that can hold permits. A permit can only be issued to a REGISTERED agent, so this is the step that comes first. The generated agent id is returned for use with attestor_permit_issue. Requires an API key. Attestor never moves money.',
   {
-    name: z.string().describe('Display name of the agent, e.g. "byron". The agent id is generated and returned.'),
+    name: z.string().min(1).max(120).describe('Display name of the agent, e.g. "byron". The agent id is generated and returned.'),
     kind: z.enum(['local', 'remote', 'service']).optional().describe('Agent kind (default "local").'),
-    publicKey: z.string().optional().describe('Base64 Ed25519 public key, if the agent signs its own work.'),
+    publicKey: z.string().min(1).optional().describe('Base64 Ed25519 public key, if the agent signs its own work.'),
   },
   async ({ name, kind, publicKey }) =>
     run(async () => {
@@ -718,10 +906,13 @@ server.tool(
 
 server.tool(
   'attestor_disclose',
-  'Read-only: produce a SELECTIVE DISCLOSURE of one attested outcome - release only the fields a counterparty needs, together with the issuer\'s signature over the full record so the recipient can check the disclosed fields. Phase 1 uses a local redaction scheme that is NOT zero-knowledge: it proves what was disclosed, not what was withheld. Requires an API key. It changes nothing.',
+  'REQUIRES AN API KEY: produce a SELECTIVE DISCLOSURE of one attested outcome - release only the fields a counterparty needs, together with the issuer\'s signature over the full record so the recipient can check the disclosed fields. Phase 1 uses a local redaction scheme that is NOT zero-knowledge: it proves what was disclosed, not what was withheld. It changes nothing, but the API authenticates it because it hands out a signature, so it belongs with the key-requiring tools.',
   {
-    outcomeId: z.string().describe('Outcome id to disclose, e.g. out_… .'),
-    fields: z.array(z.string()).optional().describe('Field names to release. Omit to release every disclosable field. Disclosable fields: outcomeId, agentId, permitId, nodeLicence, aimSlot, endpoint, method, requestHash, resultHash, priceDeclared, priceCharged, currency, txId, signedAt.'),
+    outcomeId: z.string().min(1).max(80).describe('Outcome id to disclose, e.g. out_… .'),
+    fields: z
+      .array(z.string().min(1))
+      .optional()
+      .describe('Field names to release. Omit to release every disclosable field. Disclosable fields: outcomeId, agentId, permitId, nodeLicence, aimSlot, endpoint, method, requestHash, resultHash, priceDeclared, priceCharged, currency, txId, signedAt.'),
   },
   async ({ outcomeId, fields }) =>
     run(async () => {
@@ -737,6 +928,11 @@ server.tool(
       return [
         `Disclosure for outcome ${outcomeId}.`,
         `  scheme : ${d.scheme ?? 'unknown'}${d.zk ? ' (zero-knowledge)' : ' (NOT zero-knowledge)'}`,
+        // The signature and the algorithm come FIRST, above the field list,
+        // because the signature covers the FULL record: it is what lets the
+        // recipient check the disclosed fields below against what was signed.
+        `  signature : ${body.signature ?? 'n/a'}`,
+        `  algorithm : ${body.algorithm ?? 'n/a'}`,
         '',
         'Disclosed fields:',
         ...(lines.length ? lines : ['  (none)']),
@@ -756,11 +952,23 @@ server.tool(
   'MUTATES STATE: declares which side this instance is on - "buyer" (the buyer\'s client, calling a node) or "node" (the operator\'s own witness on their node manager). In "node" mode the nodeLicence is REQUIRED, because a node-side receipt that does not say which node it came from is not evidence about any node in particular. After declaring, every new receipt is signed with that role inside it. Requires an API key. Attestor never moves money.',
   {
     mode: z.enum(['buyer', 'node']).describe('"buyer" for the buyer-side client, "node" for the operator\'s own node-side witness.'),
-    nodeLicence: z.string().optional().describe('REQUIRED in "node" mode: the licence of the node this instance witnesses. A node-side witness may only sign receipts about this node.'),
-    nodeUrl: z.string().optional().describe('Optional in "node" mode: the URL of the node this instance witnesses. When set, calls to any other URL are refused with DEPLOYMENT_MISMATCH.'),
+    nodeLicence: z.string().min(1).max(120).optional().describe('REQUIRED in "node" mode: the licence of the node this instance witnesses. A node-side witness may only sign receipts about this node.'),
+    nodeUrl: z.string().min(1).optional().describe('Optional in "node" mode: the URL of the node this instance witnesses. When set, calls to any other URL are refused with DEPLOYMENT_MISMATCH.'),
   },
   async ({ mode, nodeLicence, nodeUrl }) =>
     run(async () => {
+      // The route requires a licence in node mode. The tool rejects it here
+      // rather than letting the API answer 400 for something the tool could
+      // have caught itself.
+      if (mode === 'node' && !nodeLicence) {
+        const err = new Error(
+          'A node-side witness must declare the nodeLicence it witnesses. A node-side receipt that ' +
+            'does not say which node it came from is not evidence about any node in particular.',
+        );
+        err.code = 'BAD_REQUEST';
+        err.status = 400;
+        throw err;
+      }
       const d = await api('/api/deployment', {
         method: 'POST',
         body: { mode, ...(nodeLicence ? { nodeLicence } : {}), ...(nodeUrl ? { nodeUrl } : {}) },

@@ -10,9 +10,9 @@
  * NO CREDENTIAL IN THE REGISTRATION
  *   The registration carries an absolute Node interpreter, an absolute script
  *   path and the loopback API base URL - nothing secret. The API key the MCP
- *   server needs for its three mutating tools lives in data/mcp-key.json,
- *   inside the project directory and NOT inside the app profile, so it is
- *   never copied along with the Mosaic configuration.
+ *   server needs for the seven tools that require one lives in
+ *   data/mcp-key.json, inside the project directory and NOT inside the app
+ *   profile, so it is never copied along with the Mosaic configuration.
  *
  *   The key is issued by the Attestor API itself (POST /api/keys), so there
  *   is exactly one authority for keys and no second copy of the secret
@@ -98,18 +98,30 @@ async function keyIsLive(key) {
 }
 
 async function ensureKeyFile() {
+  // Whatever the key file holds now, remember it: if it has to be replaced,
+  // the OLD key must be revoked through the API, or the reissue leaves a
+  // second live credential behind.
+  let previousPrefix = null;
   if (existsSync(KEY_FILE)) {
     try {
       const parsed = JSON.parse(readFileSync(KEY_FILE, 'utf8'));
       if (parsed && typeof parsed.key === 'string' && parsed.key.startsWith('att_')) {
+        previousPrefix = parsed.prefix || parsed.key.slice(0, 12);
         // The key file can outlive the key STORE: if the database was reset
         // or the key was revoked, the file still holds a well-formed key
         // that no longer authenticates. Reusing it blindly would leave the
-        // MCP integration silently broken - every mutating tool would fail
-        // with a 401 and the operator would have no idea why. So VERIFY it
-        // against the running service before trusting it.
+        // MCP integration silently broken - every tool that needs a key
+        // would fail with a 401 and the operator would have no idea why. So
+        // VERIFY it against the running service before trusting it.
         if (await keyIsLive(parsed.key)) {
-          return { created: false, prefix: parsed.key.slice(0, 12) };
+          return {
+            created: false,
+            prefix: parsed.prefix || parsed.key.slice(0, 12),
+            // Nothing was reissued, so nothing was superseded: the shape is
+            // the same as the reissue path's, so the caller can read it
+            // without special-casing.
+            revoked: { revoked: [], failed: [] },
+          };
         }
       }
     } catch {
@@ -154,6 +166,7 @@ async function ensureKeyFile() {
     `${JSON.stringify(
       {
         key: issued.key,
+        id: issued.id,
         prefix: issued.prefix,
         label: issued.label,
         created_at: new Date().toISOString(),
@@ -168,7 +181,77 @@ async function ensureKeyFile() {
   } catch {
     // Windows ignores POSIX modes; the file inherits the profile's ACL.
   }
-  return { created: true, prefix: issued.prefix };
+
+  // REVOKE THE KEY THIS ONE REPLACES.
+  //
+  // A reissue that leaves the previous key live is an orphaned credential:
+  // two secrets both authenticate as this integration, and only one of them
+  // is tracked by the file. The old key is revoked through the API (never
+  // by touching the database), so exactly one live MCP key survives.
+  const revoked = await revokeSupersededKeys(issued, previousPrefix, bootKey.slice(0, 12));
+  if (revoked.failed.length) {
+    console.warn(
+      `[attestor] WARNING: issued a new MCP key, but could not revoke the superseded one(s): ` +
+        `${revoked.failed.join(', ')}. A live credential may still exist.`,
+    );
+  }
+  return { created: true, prefix: issued.prefix, revoked };
+}
+
+/**
+ * Revoke the MCP key(s) that the freshly issued one supersedes.
+ *
+ * Only keys this integration could have created are touched: the key the
+ * file used to hold (matched by prefix) and any other live key labelled
+ * "mcp-integration". The bootstrap key is never revoked - it is not ours to
+ * revoke, and revoking it would lock the operator out of their own service.
+ *
+ * The new key is used to authenticate the revocation calls, so no other
+ * credential has to be handled here. Key VALUES are never logged.
+ */
+async function revokeSupersededKeys(issued, previousPrefix, bootstrapPrefix) {
+  const result = { revoked: [], failed: [] };
+  let keys = [];
+  try {
+    const res = await fetch(`${API_BASE}/api/keys`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${issued.key}` },
+    });
+    if (!res.ok) return result;
+    const body = await res.json();
+    keys = Array.isArray(body.keys) ? body.keys : [];
+  } catch {
+    // The service is unreachable: say so by NOT claiming anything was
+    // revoked. The new key is in place either way.
+    result.failed.push('the key list could not be read');
+    return result;
+  }
+
+  const superseded = keys.filter((k) => {
+    if (k.revoked) return false;
+    if (k.id === issued.id) return false;
+    if (k.label === 'bootstrap') return false;
+    // Never revoke the service's own bootstrap key, whatever it is called:
+    // it is not this integration's credential to destroy, and revoking it
+    // would lock the operator out of their own service.
+    if (bootstrapPrefix && k.prefix === bootstrapPrefix) return false;
+    if (k.label === 'mcp-integration') return true;
+    return !!previousPrefix && k.prefix === previousPrefix;
+  });
+
+  for (const k of superseded) {
+    try {
+      const res = await fetch(`${API_BASE}/api/keys/${encodeURIComponent(k.id)}/revoke`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${issued.key}` },
+      });
+      if (res.ok) result.revoked.push(k.prefix || k.id);
+      else result.failed.push(k.prefix || k.id);
+    } catch {
+      result.failed.push(k.prefix || k.id);
+    }
+  }
+  return result;
 }
 
 export function register() {
@@ -191,11 +274,13 @@ export function register() {
       'prove what an agent did; price reconciliation against a node licence\'s declared price_per_outcome; a ' +
       'hash-linked audit chain that makes the whole history tamper-evident; a proof-of-n^2-work EVIDENCE PACK for a ' +
       'node operator; and the licence-custody retention metric (retained humans x 1024 licences). ' +
-      'READ TOOLS: attestor_status, attestor_agents, attestor_permit_check, attestor_verify_attestation, ' +
-      'attestor_receipts, attestor_price_check, attestor_proof_of_work, attestor_retained_users, ' +
-      'attestor_deployment, attestor_disclose. ' +
+      'READ TOOLS (no API key needed): attestor_status, attestor_agents, attestor_permit_check, ' +
+      'attestor_verify_attestation, attestor_receipts, attestor_price_check, attestor_proof_of_work, ' +
+      'attestor_retained_users, attestor_deployment. ' +
       'WRITE TOOLS (require an API key): attestor_agent_register, attestor_permit_issue, attestor_permit_revoke, ' +
-      'attestor_attest_outcome, attestor_call_aim, attestor_deployment_set. ' +
+      'attestor_attest_outcome, attestor_call_aim, attestor_deployment_set, attestor_disclose. ' +
+      'That is SEVEN tools that require a key: the disclosure tool needs one as well, because the API ' +
+      'authenticates every call that hands out a signature. ' +
       'DEPLOYMENT: attestor_deployment reports which side this instance is on - "buyer" (it observes a node, so ' +
       'its receipts are the buyer\'s evidence) or "node" (it IS the operator\'s own witness, so its receipts are the ' +
       'node\'s evidence). attestor_deployment_set DECLARES that role. The role is signed into every receipt, so a ' +
@@ -262,6 +347,11 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     console.log(
       `[attestor] MCP API key ${key.created ? 'issued' : 'reused'}: ${key.prefix}… (stored in data/mcp-key.json, not printed in full)`,
     );
+    if (key.revoked && key.revoked.revoked.length) {
+      console.log(
+        `[attestor] revoked ${key.revoked.revoked.length} superseded MCP key(s) so no live credential was left behind`,
+      );
+    }
     register();
   }
 }

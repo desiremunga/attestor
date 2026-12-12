@@ -29,7 +29,7 @@ before any permit.
 
 | Tool | Kind | Purpose |
 | --- | --- | --- |
-| `attestor_agent_register` | mutates | Register an agent so it can hold permits. Returns the generated `agt_…` id. |
+| `attestor_agent_register` | needs a key | Register an agent so it can hold permits. Returns the generated `agt_…` id. |
 | `attestor_agents` | read-only | List registered agents with kind, status and public key. |
 
 ## Read-only tools
@@ -46,17 +46,20 @@ These work without a credential.
 | `attestor_proof_of_work` | The proof-of-n²-work **evidence pack**. Corroborates an operator's own claim; does **not** compute the HyperCycle tilling score. |
 | `attestor_retained_users` | Licence-custody retention metric: installs, retained installs, `licencesPotential` (retained × 1024). |
 | `attestor_deployment` | Which side this instance is on: `buyer` or `node`, plus the active proof scheme. |
-| `attestor_disclose` | Selective disclosure of one attested outcome — the requested fields plus the issuer's signature over the full record. Phase 1 is local redaction, **not** zero-knowledge. |
 
-## Mutating tools — these need an API key
+## Key-requiring tools — these need an API key
 
 | Tool | Purpose |
 | --- | --- |
+| `attestor_agent_register` | Register an agent so it can hold permits. Returns the generated `agt_…` id. |
 | `attestor_permit_issue` | Issue a scoped permit: agent, AIM slot, endpoint, scope, expiry, spend cap, currency. |
 | `attestor_permit_revoke` | Revoke a permit. Immediate and irreversible. The record is retained with evidence, never deleted. |
 | `attestor_attest_outcome` | Record an attested outcome against a permit, producing the signed receipt. |
 | `attestor_call_aim` | Call a HyperCycle AIM node **through** the permit check. |
 | `attestor_deployment_set` | Declare which side this instance is on: `buyer` or `node`. In `node` mode the node licence is required. |
+| `attestor_disclose` | Selective disclosure of one attested outcome — the requested fields plus the issuer's signature over the full record. Phase 1 is local redaction, **not** zero-knowledge. It needs a key because the API authenticates every call that hands out a signature. |
+
+That is **7 key-requiring tools** and **9 read-only tools**: 16 in total.
 
 ## `attestor_call_aim` — the enforcement path
 

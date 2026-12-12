@@ -377,6 +377,28 @@ async function main() {
   check('attestor_disclose does not claim to be zero-knowledge',
     /NOT zero-knowledge/i.test(disclosure.text),
     'the scheme is labelled honestly');
+  check('attestor_disclose publishes the signature it advertises',
+    /signature\s*:\s*\S+/.test(disclosure.text),
+    (disclosure.text.match(/signature\s*:.*/) || [''])[0]);
+  check('attestor_disclose names the signature algorithm',
+    /algorithm\s*:\s*\S+/.test(disclosure.text),
+    (disclosure.text.match(/algorithm\s*:.*/) || [''])[0]);
+
+  // The verification tool reports the HTTP status of the check it made and
+  // the kind of evidence it is looking at, so a caller can tell a 403 from
+  // a 404 without reading prose.
+  const missingOutcome = await call('attestor_verify_attestation', { outcomeId: 'out_does_not_exist' });
+  check('a missing outcome is reported with its HTTP status',
+    /status\s*:\s*404/.test(missingOutcome.text), (missingOutcome.text.match(/status\s*:.*/) || [''])[0]);
+  check('a missing outcome is reported with its code',
+    /code\s*:\s*NOT_FOUND/.test(missingOutcome.text), (missingOutcome.text.match(/code\s*:.*/) || [''])[0]);
+  if (outcomeId) {
+    const verifyDetail = await call('attestor_verify_attestation', { outcomeId });
+    check('the verification reports the witness mode',
+      /witness\s+mode\s*:\s*\S+/i.test(verifyDetail.text), (verifyDetail.text.match(/witness mode.*/i) || [''])[0]);
+    check('the verification reports the evidence kind',
+      /evidence\s+kind\s*:\s*\S+/i.test(verifyDetail.text), (verifyDetail.text.match(/evidence kind.*/i) || [''])[0]);
+  }
 
   // Declaring the role changes what the receipts say, so it is exercised and
   // then put back. The role is checked through attestor_deployment, which is

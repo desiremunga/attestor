@@ -226,6 +226,100 @@ try {
     `got ${refused.status} ${refused.text.slice(0, 160)}`);
   const stillThere = await api('GET', `/api/agents/${evidencedId}`);
   check('H11 the agent with evidence is still there', stillThere.status === 200, `got ${stillThere.status}`);
+
+  // ---- H12: a blank number is not a zero ----------------------------------
+  // A blank spend cap used to become 0, and 0 means UNLIMITED: a caller who
+  // sent an empty cap field got a permit with no ceiling.
+  const blankCap = await api('POST', '/api/permits', {
+    agentId: agent, aimSlot: 0, endpoint: '/x', scope: ['read'], expiryAt: expiry, spendCap: '',
+  });
+  check('H12 a blank spend cap is refused', blankCap.status === 400,
+    `got ${blankCap.status} ${blankCap.text.slice(0, 160)}`);
+  const nullCap = await api('POST', '/api/permits', {
+    agentId: agent, aimSlot: 0, endpoint: '/x', scope: ['read'], expiryAt: expiry, spendCap: null,
+  });
+  check('H12 a null spend cap is refused', nullCap.status === 400,
+    `got ${nullCap.status} ${nullCap.text.slice(0, 160)}`);
+  const negCap = await api('POST', '/api/permits', {
+    agentId: agent, aimSlot: 0, endpoint: '/x', scope: ['read'], expiryAt: expiry, spendCap: -5,
+  });
+  check('H12 a negative spend cap is refused', negCap.status === 400,
+    `got ${negCap.status} ${negCap.text.slice(0, 160)}`);
+  const boolAmount = await api('GET', '/api/permits/' + p1.id + '/check?amount=true');
+  check('H12 a boolean amount is refused', boolAmount.status === 400,
+    `got ${boolAmount.status} ${boolAmount.text.slice(0, 160)}`);
+
+  // ---- H13: an empty scope grants nothing ---------------------------------
+  const emptyScope = await api('POST', '/api/permits', {
+    agentId: agent, aimSlot: 0, endpoint: '/x', scope: [], expiryAt: expiry,
+  });
+  check('H13 an empty scope is refused', emptyScope.status === 400,
+    `got ${emptyScope.status} ${emptyScope.text.slice(0, 160)}`);
+  const unknownScope = await mkPermit(['read', 'not-a-verb']);
+  const unknownScopeWrite = await api('POST', '/api/call/aim', {
+    permitId: unknownScope.id, nodeUrl: `http://127.0.0.1:${NODE_PORT}`, aimSlot: 0, endpoint: '/x', method: 'POST',
+  });
+  check('H13 an unknown scope entry does not grant a write', unknownScopeWrite.status === 403,
+    `got ${unknownScopeWrite.status} ${unknownScopeWrite.text.slice(0, 160)}`);
+
+  // ---- H14: a receipt needs a live permit ---------------------------------
+  const revocable = await mkPermit(['read']);
+  await api('POST', `/api/permits/${revocable.id}/revoke`);
+  const onRevoked = await api('POST', '/api/outcomes', {
+    agentId: agent, permitId: revocable.id, nodeLicence: 'LIC-NODE', aimSlot: 0, endpoint: '/x',
+  });
+  check('H14 a receipt cannot be backed by a revoked permit', onRevoked.status === 409,
+    `got ${onRevoked.status} ${onRevoked.text.slice(0, 160)}`);
+  check('H14 the refusal names the reason', onRevoked.body?.code === 'PERMIT_NOT_ACTIVE',
+    `code ${onRevoked.body?.code}`);
+
+  // ---- H15: malformed JSON is a client error with a real code -------------
+  const badJson = await fetch(`http://127.0.0.1:${PORT}/api/permits`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${BOOT}` },
+    body: '{not json',
+  });
+  const badJsonText = await badJson.text();
+  let badJsonBody = null; try { badJsonBody = JSON.parse(badJsonText); } catch { /* not json */ }
+  check('H15 malformed JSON is a 400', badJson.status === 400, `got ${badJson.status}`);
+  check('H15 malformed JSON is not reported as an internal error',
+    badJsonBody?.code === 'BAD_JSON', `code ${badJsonBody?.code}`);
+
+  // ---- H16: a foreign origin is refused with a code -----------------------
+  const foreign = await fetch(`http://127.0.0.1:${PORT}/api/health`, {
+    headers: { Origin: 'http://evil.example' },
+  });
+  const foreignText = await foreign.text();
+  let foreignBody = null; try { foreignBody = JSON.parse(foreignText); } catch { /* not json */ }
+  check('H16 a foreign origin is refused', foreign.status === 403, `got ${foreign.status}`);
+  check('H16 the refusal carries a code', foreignBody?.code === 'ORIGIN_NOT_ALLOWED',
+    `code ${foreignBody?.code}`);
+
+  // ---- H17: the price verdict is published by the API ---------------------
+  const listOne = await api('GET', '/api/outcomes');
+  const published = (listOne.body?.outcomes ?? [])[0];
+  check('H17 an outcome carries the price verdict',
+    ['match', 'overcharge', 'undercharge', 'unverified'].includes(published?.priceStatus),
+    `priceStatus ${published?.priceStatus}`);
+
+  // ---- H18: a blank filter is no filter -----------------------------------
+  const blankFilter = await api('GET', '/api/outcomes?agentId=');
+  check('H18 a blank filter does not empty the list',
+    (blankFilter.body?.outcomes ?? []).length >= 1,
+    `${(blankFilter.body?.outcomes ?? []).length} outcomes`);
+
+  // ---- H19: the permit check can be asked about its own binding -----------
+  const boundCheck = await api('GET', `/api/permits/${bound.id}/check?method=POST&aimSlot=0&endpoint=/x`);
+  check('H19 the check route accepts the slot and the endpoint',
+    boundCheck.body?.permitted === true, `permitted ${boundCheck.body?.permitted}`);
+  const boundWrong = await api('GET', `/api/permits/${bound.id}/check?method=POST&aimSlot=9&endpoint=/x`);
+  check('H19 the check route reports a slot mismatch',
+    boundWrong.body?.reason === 'slot_mismatch', `reason ${boundWrong.body?.reason}`);
+
+  // ---- H20: the chain detects a truncated tail ---------------------------
+  const before = await api('GET', '/api/audit/verify');
+  check('H20 the chain verifies before the probe', before.body?.ok === true,
+    `ok ${before.body?.ok} reason ${before.body?.reason}`);
 } finally {
   svc.kill();
   node.close();

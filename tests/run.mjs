@@ -225,11 +225,64 @@ try {
   // -------------------------------------------------------------------------
   console.log('\n[5] outcomes and attestations');
   // -------------------------------------------------------------------------
+  // A RECEIPT MUST BE BACKED BY A LIVE PERMIT.
+  //
+  // The permit above was revoked on purpose, so it cannot back a receipt.
+  // A fresh, active permit is issued for the outcome, and the refused
+  // cases are asserted below.
+  const outcomePermitRes = await api('/api/permits', {
+    method: 'POST',
+    body: { agentId, aimSlot: 0, endpoint: '/predict', scope: ['read'], expiryAt: expiry, spendCap: 10, currency: 'USDC' },
+    key: KEY,
+  });
+  const outcomePermitId = outcomePermitRes.body?.id;
+  check('a permit for the outcome is issued', typeof outcomePermitId === 'string');
+
+  const outcomeOnRevoked = await api('/api/outcomes', {
+    method: 'POST',
+    body: { agentId, permitId, nodeLicence: 'lic_test_001', aimSlot: 0, endpoint: '/predict' },
+    key: KEY,
+  });
+  check('a receipt cannot be backed by a revoked permit', outcomeOnRevoked.status === 409,
+    `got ${outcomeOnRevoked.status}`);
+  check('the revoked-permit refusal is named', outcomeOnRevoked.body?.code === 'PERMIT_NOT_ACTIVE',
+    `code ${outcomeOnRevoked.body?.code}`);
+
+  const outcomeOnExpired = await api('/api/outcomes', {
+    method: 'POST',
+    body: { agentId, permitId: expiredRes.body.id, nodeLicence: 'lic_test_001', aimSlot: 1, endpoint: '/x' },
+    key: KEY,
+  });
+  check('a receipt cannot be backed by an expired permit', outcomeOnExpired.status === 409,
+    `got ${outcomeOnExpired.status}`);
+  check('the expired-permit refusal is named', outcomeOnExpired.body?.code === 'PERMIT_EXPIRED',
+    `code ${outcomeOnExpired.body?.code}`);
+
+  const otherAgentRes = await api('/api/agents', {
+    method: 'POST',
+    body: { name: 'other-agent', kind: 'local' },
+    key: KEY,
+  });
+  const otherPermitRes = await api('/api/permits', {
+    method: 'POST',
+    body: { agentId: otherAgentRes.body.id, aimSlot: 0, endpoint: '/predict', scope: ['read'], expiryAt: expiry },
+    key: KEY,
+  });
+  const outcomeOnOtherAgent = await api('/api/outcomes', {
+    method: 'POST',
+    body: { agentId, permitId: otherPermitRes.body.id, nodeLicence: 'lic_test_001', aimSlot: 0, endpoint: '/predict' },
+    key: KEY,
+  });
+  check('a receipt cannot be backed by another agent\'s permit', outcomeOnOtherAgent.status === 409,
+    `got ${outcomeOnOtherAgent.status}`);
+  check('the wrong-agent refusal is named', outcomeOnOtherAgent.body?.code === 'PERMIT_AGENT_MISMATCH',
+    `code ${outcomeOnOtherAgent.body?.code}`);
+
   const outcomeRes = await api('/api/outcomes', {
     method: 'POST',
     body: {
       agentId,
-      permitId,
+      permitId: outcomePermitId,
       nodeLicence: 'lic_test_001',
       aimSlot: 0,
       endpoint: '/predict',
@@ -649,6 +702,27 @@ try {
   dbMod.db.prepare('UPDATE audit SET detail = ? WHERE seq = ?').run(rowToBreak.detail, rowToBreak.seq);
   const repairedRes = await api('/api/audit/verify');
   check('the chain repairs when the row is restored', repairedRes.body?.ok === true);
+
+  // A TRUNCATED CHAIN IS DETECTED.
+  //
+  // Deleting the last rows leaves a chain whose links all still verify - a
+  // re-walk alone would call it healthy. The head of the chain is recorded
+  // outside the chain, so the removal is caught.
+  const tail = dbMod.db.prepare('SELECT * FROM audit ORDER BY seq DESC LIMIT 1').get();
+  dbMod.db.prepare('DELETE FROM audit WHERE seq = ?').run(tail.seq);
+  const truncatedRes = await api('/api/audit/verify');
+  check('a truncated chain is reported as broken', truncatedRes.body?.ok === false,
+    `ok ${truncatedRes.body?.ok} reason ${truncatedRes.body?.reason}`);
+  check('the truncation is named', truncatedRes.body?.reason === 'chain_truncated',
+    `reason ${truncatedRes.body?.reason}`);
+  // Put the row back exactly as it was, so the chain is whole again.
+  dbMod.db.prepare(
+    `INSERT INTO audit (seq, ts, action, actor, detail, prev_hash, hash)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  ).run(tail.seq, tail.ts, tail.action, tail.actor, tail.detail, tail.prev_hash, tail.hash);
+  const afterRestore = await api('/api/audit/verify');
+  check('the chain is whole again after the row is restored', afterRestore.body?.ok === true,
+    `ok ${afterRestore.body?.ok} reason ${afterRestore.body?.reason}`);
 
   // -------------------------------------------------------------------------
   console.log('\n[9] proof-of-work evidence pack');
