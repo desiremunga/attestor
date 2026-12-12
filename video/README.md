@@ -88,6 +88,23 @@ refusing to build: 1 scene problem(s). Re-render the affected scenes and try aga
 `LEAD` and `TAIL` are parsed out of `script.py` rather than copied, so the
 two cannot drift apart.
 
+### The deliverable is replaced atomically
+
+ffmpeg truncates its output file the instant it starts. Writing straight to
+`final.mp4` means a build that dies part-way through the encode leaves a
+**truncated deliverable** where the finished one used to be — the file still
+exists, still opens, and is now wrong.
+
+`build.py` therefore encodes to `_build/final.tmp.mp4` and moves it into
+place with `os.replace()` only after ffmpeg exits successfully. A killed or
+failed build leaves the previous deliverable exactly as it was.
+
+Verified by killing a build mid-encode (frame 4494, 6.8 MB written): the
+partial landed in `_build/final.tmp.mp4` and `final.mp4` kept its md5
+`85d740e89c34a466d01425275c963e85` and its full 8,399,980 bytes.
+
+The tmp file lives under `_build/`, which is already gitignored.
+
 ## Things that will bite you
 
 - **`always_redraw` plus `FadeOut` is a trap.** Manim re-adds the redrawn

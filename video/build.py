@@ -19,6 +19,7 @@ Usage:
   python build.py [quality]      e.g. python build.py 480p15
 """
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -380,14 +381,21 @@ def main():
             print(f"WARNING: final.mp4 was built at '{prev}'. Writing "
                   f"{out.name} instead - the production deliverable is left alone.")
 
+    # ffmpeg truncates its output file the moment it starts, so a build that
+    # dies part-way through the encode leaves a truncated deliverable where
+    # the finished one used to be. Encode to a temporary file and move it
+    # into place only once the encode has succeeded.
+    tmp = BUILD / "final.tmp.mp4"
+
     cmd += [
         "-filter_complex", ";".join(filters),
         "-map", "[v]", "-map", "[mixed]",
         "-c:v", "libx264", "-preset", "slow", "-crf", "19", "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
-        str(out),
+        str(tmp),
     ]
     run(cmd, cwd=BUILD)
+    os.replace(tmp, out)
     (VIDEO / f"{out.name}.quality").write_text(QUALITY + "\n", encoding="utf-8")
 
     print(f"\n{out.name}: {out.stat().st_size / 1e6:.1f} MB, {duration(out):.2f}s")
