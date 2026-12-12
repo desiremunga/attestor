@@ -274,7 +274,7 @@ one third-party AI service, and one node operator on the supply side.
 | MCP tools for the assistant | 16 tools, registered and live |
 | Operator UI in Mosaic | Six panels, deployment/liveness/readiness, evidence console |
 | Agent knowledge base | Vault box, policy prose only — no PHI, no keys, no clinical text |
-| Test suite | 205 automated checks passing (139 integration/security, 52 MCP end-to-end, 14 route sweep) |
+| Test suite | 293 automated checks passing (159 integration/security, 58 MCP end-to-end, 36 API hardening, 14 route sweep, 12 node-URL, 14 spend-cap) |
 
 ---
 

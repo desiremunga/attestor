@@ -348,7 +348,7 @@ Not "the installer exited 0" — the actual app, inspected live.
 | Origin guard | `mosaic-addon://attestor` is allowed; a foreign origin is refused |
 | Detached service | scheduled task `Attestor API`, `LastTaskResult = 0`, survives with no console |
 | MCP registration | 16 other plugins preserved, no credential in the plugin file |
-| Vault | box `box-1797026850691`, 6 entries, an ungranted agent is **denied** |
+| Vault | box `box-1797026850691`, 7 entries, the refreshed description is what the app shows, an ungranted agent is **denied** |
 
 The first version of the manifest had no `ipcNamespace`. Mosaic refused it
 with `Invalid ipcNamespace: undefined` and the add-on silently never appeared
