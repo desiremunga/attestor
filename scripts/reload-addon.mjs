@@ -14,6 +14,9 @@
  * that reload and then verifies the result, so a silent breakage is caught
  * here rather than by the operator.
  *
+ * If the Attestor tab is not open - a Mosaic restart closes it - the script
+ * opens it first, so the whole update loop is one command.
+ *
  * REQUIRES Mosaic to be running with the remote debugging port. If it is
  * not, this script says so and tells the operator the manual equivalent
  * (Addons -> Reload) instead of failing obscurely.
@@ -28,7 +31,6 @@
  * Env:
  *   MOSAIC_CDP_PORT   default 9333
  */
-import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -62,6 +64,34 @@ function connect(wsUrl) {
   return { ws, ready, evaluate, close: () => ws.close() };
 }
 
+const listTargets = async () =>
+  (await (await fetch(`http://127.0.0.1:${CDP_PORT}/json/list`)).json());
+
+/**
+ * Open the Attestor tab if it is not already mounted. A Mosaic restart
+ * closes the add-on tab, so after `npm run mosaic:cdp` the tab has to be
+ * reopened before it can be reloaded. Doing it here keeps the whole update
+ * loop to one command.
+ */
+async function openAttestorTab() {
+  const page = (await listTargets()).find(
+    (t) => t.type === 'page' && (t.url || '').includes('mosaic')
+  );
+  if (!page) return 'no Mosaic window target';
+  const c = connect(page.webSocketDebuggerUrl);
+  await c.ready;
+  const clicked = await c.evaluate(`(() => {
+    const all = [...document.querySelectorAll('button, a, [role="button"], [role="tab"], li, div')];
+    const el = all.find(e => (e.textContent || '').trim().toLowerCase() === 'attestor');
+    if (!el) return 'not-found';
+    el.click();
+    return 'clicked ' + el.tagName;
+  })()`);
+  c.close();
+  await new Promise((r) => setTimeout(r, 5000));
+  return clicked;
+}
+
 async function main() {
   // 1. Is Mosaic reachable?
   let targets;
@@ -75,13 +105,18 @@ async function main() {
     return;
   }
 
-  // 2. Is the Attestor tab open?
-  const addon = targets.find((t) => (t.url || '').startsWith(ADDON_URL_PREFIX));
+  // 2. Is the Attestor tab open? Open it if not - a Mosaic restart closes it.
+  let addon = targets.find((t) => (t.url || '').startsWith(ADDON_URL_PREFIX));
   if (!addon) {
-    console.error('[attestor] The Attestor tab is not open, so there is nothing to reload.');
-    console.error('[attestor] Open it in Mosaic (sidebar -> Attestor) and run this again.');
-    process.exitCode = 1;
-    return;
+    console.log('[attestor] the Attestor tab is not open, opening it');
+    console.log(`[attestor] ${await openAttestorTab()}`);
+    addon = (await listTargets()).find((t) => (t.url || '').startsWith(ADDON_URL_PREFIX));
+    if (!addon) {
+      console.error('[attestor] the Attestor tab still did not mount.');
+      console.error('[attestor] open it in the Mosaic sidebar (Attestor) and run this again.');
+      process.exitCode = 1;
+      return;
+    }
   }
 
   // 3. Read the current bundle stamp, then reload.
@@ -106,6 +141,7 @@ async function main() {
   const view = await c.evaluate(`(async () => {
     const key = localStorage.getItem('attestor.apiKey');
     const service = (document.getElementById('service-label')?.textContent || '').trim();
+    const stamp = (document.getElementById('build-stamp')?.textContent || '').trim();
     const errors = [...document.querySelectorAll('[class*="error"], [role="alert"]')]
       .map(e => (e.textContent || '').trim()).filter(Boolean).slice(0, 5);
     let api = null;
@@ -114,7 +150,7 @@ async function main() {
       api = r.ok ? (await r.json()).chain : null;
     } catch (e) { api = 'unreachable'; }
     return {
-      service, keyPresent: !!key, keyPrefix: key ? key.slice(0, 12) : null,
+      service, stamp, keyPresent: !!key, keyPrefix: key ? key.slice(0, 12) : null,
       tabs: [...document.querySelectorAll('[data-tab]')].map(e => e.textContent.trim()),
       errors, chain: api,
     };
@@ -123,6 +159,7 @@ async function main() {
 
   console.log(`[attestor] reloaded ${ADDON_URL_PREFIX}/index.html`);
   console.log(`[attestor] bundle  : ${before || '(unknown)'} -> ${after || '(unknown)'}`);
+  console.log(`[attestor] header  : ${view.stamp}`);
   console.log(`[attestor] service : ${view.service}`);
   console.log(`[attestor] key     : ${view.keyPresent ? `present (${view.keyPrefix}...)` : 'NOT SET - use "Connect API key"'}`);
   console.log(`[attestor] tabs    : ${(view.tabs || []).join(', ')}`);
@@ -142,8 +179,9 @@ async function main() {
       return;
     }
     if (before === after) {
-      console.error('[attestor] the bundle stamp did NOT change - the reload served a stale copy.');
-      console.error('[attestor] your edit did not reach the running add-on.');
+      console.error('[attestor] the bundle stamp did NOT move.');
+      console.error('[attestor] Either nothing changed on disk since the last reload, or the');
+      console.error('[attestor] reload served a stale copy. Check the file mtime, then reload again.');
       process.exitCode = 1;
       return;
     }
