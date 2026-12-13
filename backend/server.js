@@ -43,7 +43,7 @@ import {
   declarePrice, listPriceDeclarations, latestDeclaredPrice, reconcilePrice,
   touchRetention, retentionSummary, retentionDetail,
   issueApiKey, verifyApiKey, revokeApiKey, listApiKeys, registerApiKey,
-  findApiKeyByHash, checkpoint, DATA_DIR,
+  findApiKeyByHash, checkpoint, DATA_DIR, withActor,
 } from './lib/db.js';
 import { getProver, listProvers, DISCLOSABLE_FIELDS } from './lib/prover.js';
 
@@ -142,7 +142,18 @@ function requireKey(req, res, next) {
     return res.status(403).json({ error: 'Invalid or revoked API key.', code: 'BAD_CREDENTIAL' });
   }
   req.attestorKey = record;
-  return next();
+  // ATTRIBUTE THE MUTATION.
+  //
+  // The key label is the verified identity of whoever is making this
+  // change, so every audit entry written from here on records it. Without
+  // this, the chain could say what changed but not who changed it, and an
+  // unexplained change would be unanswerable.
+  //
+  // The X-Agent-Id header is a CLIENT CLAIM, so it is recorded separately
+  // and named for what it is. It never becomes the actor, because a header
+  // is not a credential.
+  const callerAgentId = req.get('x-agent-id') || null;
+  return withActor(`key:${record.label}`, callerAgentId, () => next());
 }
 
 // ---------------------------------------------------------------------------

@@ -45,13 +45,30 @@ never left the service.
 | Price reconciliation against declared `price_per_outcome` | `GET /api/prices/check` |
 | Proof-of-n²-work **evidence pack** (corroboration, not the score) | `GET /api/proof-of-work` |
 | Hash-linked audit chain | `GET /api/audit`, `GET /api/audit/verify` |
+| Every audit entry names the **credential** that made the change | `actor: key:<label>` on each entry |
 | Licence-custody retention metric | `GET /api/retention` |
 | Deployment role: buyer-side client or node-side witness | `GET /api/deployment`, `POST /api/deployment` |
 | Selective disclosure behind a prover seam (Phase 1: local redaction, **not** ZK) | `GET /api/prover`, `POST /api/disclose` |
 | Explicit, audited removal of an agent that has no evidence | `DELETE /api/agents/:id` |
-| 17 MCP tools for the assistant | `addon/mcp/server.js` |
+| 18 MCP tools for the assistant | `addon/mcp/server.js` |
 | Operator UI | `addon/mosaic-addon/attestor/renderer/` |
 | Agent knowledge | Mosaic Vault box "Attestor" |
+
+### Who the audit chain says did it
+
+Every audited mutation records an **actor**, and the actor is derived from the
+API key that the service *verified* — not from anything the caller sent. It
+looks like `key:bootstrap`, `key:mosaic-renderer`, `key:mcp-integration`, and
+so on, so "who changed this" is answerable from the record itself.
+
+A caller may also send `X-Agent-Id`. That is a **claim**, not an
+authentication: it is stored separately, labelled as a claim, and it never
+becomes the actor. A caller cannot promote itself to another agent's
+authority by setting a header.
+
+Entries written before this attribution existed keep the older generic actor.
+The chain is append-only, so history is never rewritten to look better than it
+was.
 
 ### What a call is allowed to reach
 
@@ -446,7 +463,7 @@ zero-knowledge, and that evidence is retained rather than deleted.
 | File | What |
 | --- | --- |
 | `docs/API-CONTRACT.md` | The authoritative HTTP API |
-| `docs/MCP-TOOLS.md` | The authoritative list of 17 MCP tools |
+| `docs/MCP-TOOLS.md` | The authoritative list of 18 MCP tools |
 | `docs/BUSINESS-BRIEF.md` | Client-facing pitch: the argument, the segments, the sourced regulatory drivers, the competitive landscape, and the honest limits |
 | `docs/MARKET-LANDSCAPE.md` | The full sourced market research behind §9 of the brief — payment protocols, observability, the IETF receipts cluster, procurement demand |
 
@@ -457,7 +474,7 @@ zero-knowledge, and that evidence is retained rather than deleted.
 ```
 backend/lib/db.js       storage, permits, outcomes, signing, prices, retention, audit chain
 backend/server.js       the loopback API
-addon/mcp/server.js     the MCP server (17 tools)
+addon/mcp/server.js     the MCP server (18 tools)
 addon/mcp/setup.js      MCP registration + key issuance
 addon/vault/seed-vault.mjs   the Vault box, written through the app
 addon/mosaic-addon/attestor/ the add-on: manifest + renderer

@@ -1,7 +1,7 @@
 # Attestor MCP tools (authoritative)
 
 The MCP server is `addon/mcp/server.js`, registered into Mosaic as the
-`attestor` stdio plugin. It exposes exactly **17 tools** — no more, no fewer.
+`attestor` stdio plugin. It exposes exactly **18 tools** — no more, no fewer.
 
 `tests/mcp-e2e.mjs` asserts this list FIRST, before any behaviour is tested.
 A rename therefore fails loudly in the test suite rather than silently in the
@@ -47,6 +47,7 @@ These work without a credential.
 | `attestor_proof_of_work` | The proof-of-n²-work **evidence pack**. Corroborates an operator's own claim; does **not** compute the HyperCycle tilling score. |
 | `attestor_retained_users` | Licence-custody retention metric: installs, retained installs, `licencesPotential` (retained × 1024). |
 | `attestor_deployment` | Which side this instance is on: `buyer` or `node`, plus the active proof scheme. |
+| `attestor_audit` | The recent audit-chain entries with the **acting credential**, the detail and the chain hash, plus the chain-integrity verdict. Use it to answer "who changed this" and "has the record been altered". |
 
 ## Key-requiring tools — these need an API key
 
@@ -61,7 +62,7 @@ These work without a credential.
 | `attestor_deployment_set` | Declare which side this instance is on: `buyer` or `node`. In `node` mode the node licence is required. |
 | `attestor_disclose` | Selective disclosure of one attested outcome — the requested fields plus the issuer's signature over the full record. Phase 1 is local redaction, **not** zero-knowledge. It needs a key because the API authenticates every call that hands out a signature. |
 
-That is **8 key-requiring tools** and **9 read-only tools**: 17 in total.
+That is **8 key-requiring tools** and **10 read-only tools**: 18 in total.
 
 ## `attestor_call_aim` — the enforcement path
 

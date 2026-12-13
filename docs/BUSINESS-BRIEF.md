@@ -267,14 +267,14 @@ one third-party AI service, and one node operator on the supply side.
 | Scoped, expiring, revocable, spend-capped permits | Implemented, enforced at the access point |
 | Ed25519-signed receipts + independent verification | Implemented, verifiable with a public key alone |
 | Declared-vs-observed price reconciliation | Implemented, moves no money |
-| Hash-linked audit chain | Implemented, chain integrity verified |
+| Hash-linked audit chain | Implemented, chain integrity verified; every entry names the credential that made the change |
 | Buyer-side and node-side modes | Implemented, role signed into every receipt |
 | Node-mode plug-and-play | Declared once; calls then default to the declared node; foreign-node receipts refused |
 | Selective disclosure | Real provider seam; Phase 1 provider is explicitly non-ZK |
-| MCP tools for the assistant | 17 tools, registered and live |
+| MCP tools for the assistant | 18 tools, registered and live |
 | Operator UI in Mosaic | Six panels, deployment/liveness/readiness, evidence console |
 | Agent knowledge base | Vault box, policy prose only — no PHI, no keys, no clinical text |
-| Test suite | 321 automated checks passing (159 integration/security, 58 MCP end-to-end, 51 API hardening, 13 takeover guard, 14 route sweep, 12 node-URL, 14 spend-cap) |
+| Test suite | 336 automated checks passing (159 integration/security, 61 MCP end-to-end, 63 API hardening, 13 takeover guard, 14 route sweep, 12 node-URL, 14 spend-cap) |
 
 ---
 

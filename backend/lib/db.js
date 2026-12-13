@@ -27,6 +27,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { AsyncLocalStorage } from 'node:async_hooks';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT = path.resolve(HERE, '..', '..');
@@ -354,12 +355,57 @@ function lastChainRow() {
 }
 
 /**
+ * WHO PERFORMED THE MUTATION.
+ *
+ * An audit chain that records only WHAT happened cannot answer the first
+ * question anyone asks of it: who did it? Every entry used to be written
+ * with the actor hardcoded to "attestor", so a chain entry could not
+ * distinguish the bootstrap operator from the MCP integration from the
+ * renderer - and an unexplained change was, in practice, unanswerable.
+ *
+ * The acting identity is carried in an AsyncLocalStorage context, because
+ * the mutation functions in this file are called from deep inside the
+ * request handler and threading an actor through every one of them would
+ * put the attribution burden on every call site, where it would eventually
+ * be forgotten.
+ *
+ * The context holds TWO things, and they are not equally trustworthy:
+ *
+ *   actor         The API key LABEL, verified by hash against the key
+ *                 store. This is the attested identity.
+ *   callerAgentId The X-Agent-Id header, which is a CLIENT CLAIM. It is
+ *                 recorded because it is useful, and named "callerAgentId"
+ *                 so nobody mistakes a self-asserted string for a verified
+ *                 identity.
+ *
+ * A mutation performed outside a request - the service starting, for
+ * instance - has no context and is recorded as "attestor", which is the
+ * service itself rather than any client.
+ */
+const actorContext = new AsyncLocalStorage();
+
+/**
+ * Run `fn` with a verified acting identity attached.
+ */
+export function withActor(actor, callerAgentId, fn) {
+  return actorContext.run({ actor, callerAgentId: callerAgentId || null }, fn);
+}
+
+/**
  * Append one entry to the hash-linked audit chain.
  *
  * The chain hash covers the previous hash, so the chain is a linked list of
  * content hashes: changing entry N invalidates N+1, N+2, ... every one.
  */
 export function audit(action, actor, detail = {}) {
+  // A request-scoped identity OVERRIDES the caller's generic actor. The
+  // context is set by the authentication middleware, so it is set exactly
+  // when - and only when - a credential was actually verified.
+  const ctx = actorContext.getStore();
+  const effectiveActor = ctx?.actor || actor;
+  const effectiveDetail = ctx?.callerAgentId
+    ? { ...detail, callerAgentId: ctx.callerAgentId }
+    : detail;
   // THE APPEND IS ONE TRANSACTION.
   //
   // Reading the last row and inserting the next one are two statements, and
@@ -372,17 +418,17 @@ export function audit(action, actor, detail = {}) {
   // The anchor is written in the same transaction, so the anchor can never
   // describe a row that was not committed.
   const ts = nowIso();
-  const detailJson = canonicalJson(detail);
+  const detailJson = canonicalJson(effectiveDetail);
   let hash = null;
   let prevHash = 'genesis';
   db.exec('BEGIN IMMEDIATE');
   try {
     const prev = lastChainRow();
     prevHash = prev ? prev.hash : 'genesis';
-    hash = sha256(`${prevHash}\n${ts}\n${action}\n${actor}\n${detailJson}`);
+    hash = sha256(`${prevHash}\n${ts}\n${action}\n${effectiveActor}\n${detailJson}`);
     db.prepare(
       'INSERT INTO audit (ts, action, actor, detail, prev_hash, hash) VALUES (?, ?, ?, ?, ?, ?)',
-    ).run(ts, action, actor, detailJson, prevHash, hash);
+    ).run(ts, action, effectiveActor, detailJson, prevHash, hash);
     const entries = db.prepare('SELECT COUNT(*) n FROM audit').get().n;
     db.prepare(
       `INSERT INTO audit_anchor (id, entries, head_hash, updated_at) VALUES (1, ?, ?, ?)
@@ -405,7 +451,7 @@ export function audit(action, actor, detail = {}) {
   // shutdown hook to do this later. The cost is a few milliseconds per
   // mutation, which is nothing for a service whose writes are rare.
   checkpoint('PASSIVE');
-  return { ts, action, actor, detail, prevHash, hash };
+  return { ts, action, actor: effectiveActor, detail: effectiveDetail, prevHash, hash };
 }
 
 /**

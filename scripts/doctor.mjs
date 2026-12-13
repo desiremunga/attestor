@@ -99,10 +99,36 @@ if (health) {
   } catch (e) {
     warn('the audit chain verifies end to end', e.message);
   }
+
+  // ATTRIBUTION: the chain must say WHO changed something, not only WHAT.
+  //
+  // Every entry used to be written with the actor hardcoded to "attestor",
+  // so the chain could say that an agent was restored but not who restored
+  // it. This check looks at the most recent entries and asks whether any of
+  // them names a credential. A chain that still only says "attestor" is
+  // reported as a failure, because it is not evidence about WHO.
+  try {
+    const r = await fetch(`${API_BASE}/api/audit?limit=50`, { signal: AbortSignal.timeout(8000) });
+    const v = await r.json();
+    const entries = Array.isArray(v?.entries) ? v.entries : [];
+    const attributed = entries.filter((e) => typeof e?.actor === 'string' && e.actor.startsWith('key:'));
+    if (!entries.length) {
+      warn('the audit chain attributes mutations to a credential', 'the chain is empty');
+    } else if (attributed.length) {
+      const labels = [...new Set(attributed.map((e) => e.actor))].join(', ');
+      pass('the audit chain attributes mutations to a credential', `${attributed.length} of ${entries.length} recent entries, e.g. ${labels}`);
+    } else {
+      fail('the audit chain attributes mutations to a credential',
+        `none of the ${entries.length} recent entries names a credential - every actor is a constant`);
+    }
+  } catch (e) {
+    warn('the audit chain attributes mutations to a credential', e.message);
+  }
 } else {
   warn('the audit chain is intact', 'the service did not answer');
   warn('the service moves no money', 'the service did not answer');
   warn('the audit chain verifies end to end', 'the service did not answer');
+  warn('the audit chain attributes mutations to a credential', 'the service did not answer');
 }
 
 // ---------------------------------------------------------------------------
@@ -114,7 +140,7 @@ const EXPECTED_TOOLS = [
   'attestor_retained_users', 'attestor_permit_issue', 'attestor_permit_revoke',
   'attestor_attest_outcome', 'attestor_call_aim', 'attestor_agent_register',
   'attestor_agent_set_status',
-  'attestor_agents', 'attestor_deployment', 'attestor_disclose',
+  'attestor_agents', 'attestor_audit', 'attestor_deployment', 'attestor_disclose',
   'attestor_deployment_set',
 ];
 

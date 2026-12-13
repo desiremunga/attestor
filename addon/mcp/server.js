@@ -19,13 +19,14 @@
  *    SURFACING a `402 Payment Required` as a PRICE OBSERVATION. Every tool
  *    that touches pricing reads and reconciles prices; it never pays.
  *
- * The agent-facing surface is read-and-record. Nine read-only tools work
- * without a credential. SEVEN tools require an API key, because the API
+ * The agent-facing surface is read-and-record. TEN read-only tools work
+ * without a credential. EIGHT tools require an API key, because the API
  * authenticates the call before it will act on it: register an agent, issue
  * a permit, revoke a permit, record an attested outcome, call an AIM node
- * under a permit, set the deployment role, and produce a disclosure. They
- * say so when the key is missing, and a stale key is re-read from the key
- * file and retried once before the call is reported as failed.
+ * under a permit, set the deployment role, retire or restore an agent, and
+ * produce a disclosure. They say so when the key is missing, and a stale
+ * key is re-read from the key file and retried once before the call is
+ * reported as failed.
  */
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -543,10 +544,11 @@ server.tool(
 //
 // These are the tools whose routes the API puts behind the bearer check.
 // Attestor discloses what it needs one for: it authenticates a call before
-// it will act on it, and it hands out a signature. Eight of the seventeen
-// tools need a credential; the other nine are read-only and need none.
-// (attestor_agents and attestor_deployment are read-only and sit further
-// down this file, next to the tools whose results they explain.)
+// it will act on it, and it hands out a signature. Eight of the eighteen
+// tools need a credential; the other ten are read-only and need none.
+// (attestor_agents, attestor_audit and attestor_deployment are read-only
+// and sit further down this file, next to the tools whose results they
+// explain.)
 // ---------------------------------------------------------------------------
 
 server.tool(
@@ -887,6 +889,55 @@ server.tool(
         ),
         '',
         'Read-only. Attestor never moves money.',
+      ].join('\n');
+    }),
+);
+
+server.tool(
+  'attestor_audit',
+  'Read-only: the recent audit-chain entries, with the action, the ACTING CREDENTIAL, the detail and the chain hash, plus the chain integrity verdict. Use this to answer "who changed this" and "has the record been altered". It changes nothing.',
+  {
+    limit: z.number().int().min(1).max(100).optional().describe('How many of the most recent entries to return (default 20, newest first).'),
+    action: z.string().max(60).optional().describe('Only entries with this action, e.g. "agent.status" or "permit.issue".'),
+  },
+  async ({ limit, action }) =>
+    run(async () => {
+      const q = new URLSearchParams({ limit: String(Math.min(100, Math.max(1, limit ?? 20))) });
+      if (action) q.set('action', action);
+      const body = await api(`/api/audit?${q.toString()}`);
+      const entries = (body.entries ?? []).filter((e) => !action || e.action === action);
+      const verify = await api('/api/audit/verify');
+      const chain = verify.ok === true || verify.valid === true
+        ? `INTACT across ${verify.entries ?? entries.length} entries`
+        : `BROKEN at entry ${verify.brokenAt ?? 'n/a'} (${verify.entries ?? entries.length} entries examined)`;
+      if (!entries.length) {
+        return [
+          `Audit chain: ${chain}.`,
+          action ? `No entries with action "${action}".` : 'No entries yet.',
+          '',
+          'Read-only. Attestor never moves money.',
+        ].join('\n');
+      }
+      return [
+        `Audit chain: ${chain}.`,
+        `Showing ${entries.length} entr${entries.length === 1 ? 'y' : 'ies'}, newest first.`,
+        '',
+        ...entries.map((e) => {
+          const detail = e.detail && typeof e.detail === 'object' ? JSON.stringify(e.detail) : String(e.detail ?? '-');
+          // The actor is the VERIFIED credential. The callerAgentId in the
+          // detail is a client CLAIM and is labelled as one.
+          const claim = e.detail && typeof e.detail === 'object' && e.detail.callerAgentId
+            ? `  (claimed caller ${e.detail.callerAgentId})`
+            : '';
+          return [
+            `  seq ${e.seq ?? '?'}  ${e.ts ?? '?'}  ${e.action ?? '?'}`,
+            `    actor: ${e.actor ?? 'unknown'}${claim}`,
+            `    detail: ${detail}`,
+            `    hash: ${e.hash ?? 'n/a'}`,
+          ].join('\n');
+        }),
+        '',
+        'Read-only. The actor is the verified API key that made the change. Attestor never moves money.',
       ].join('\n');
     }),
 );

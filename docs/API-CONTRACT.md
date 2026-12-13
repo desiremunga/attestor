@@ -138,6 +138,14 @@ redeployed or re-declared.
 
 ## Audit chain
 `GET /api/audit?limit=` → `{ entries: [ { seq, ts, action, actor, detail, hash, prevHash } ] }`
+
+The `actor` is the **verified credential** that made the change, rendered as
+`key:<label>` (for example `key:bootstrap`, `key:mosaic-renderer`). It is
+derived from the API key the service checked, never from a client-supplied
+field. A caller may additionally send `X-Agent-Id`; that value is recorded
+inside `detail` as `callerAgentId` and is a **claim**, clearly distinct from
+the authenticated actor. Entries written before actor attribution existed
+carry the older generic actor and are not rewritten.
 `GET /api/audit/verify` → `{ ok: bool, entries, brokenAt? }`
 
 ## Retention metric (the licence-custody engine)

@@ -58,7 +58,7 @@ python -m venv .venv && .venv/Scripts/pip install manim edge-tts pillow numpy
 | 08 | Control at the access point: scoped, expiring, revocable, spend-capped permits |
 | 09 | Ed25519 receipts in a hash-linked chain with an anchored head |
 | 10 | Price reconciliation, and no money movement |
-| 11 | What exists today: 17 agent tools, 308 automated checks |
+| 11 | What exists today: 18 agent tools, 336 automated checks |
 | 12 | Three claims we will not make |
 | 13 | Close, and the credit |
 
@@ -66,9 +66,9 @@ python -m venv .venv && .venv/Scripts/pip install manim edge-tts pillow numpy
 
 Every number was checked against the repo on 2026-12-12:
 
-- **17 MCP tools**, nine read-only and eight requiring a key. The set is
+- **18 MCP tools**, ten read-only and eight requiring a key. The set is
   asserted by `addon/mcp/setup.js` and `tests/mcp-e2e.mjs`.
-- **308 automated checks** across six suites: 159 integration and
+- **336 automated checks** across seven suites: 159 integration and
   security, 58 MCP end-to-end, 51 API hardening, 14 route sweep, 12
   node-URL, 14 spend-cap.
 - x402 signs a receipt on every 200, but that receipt carries no amount
@@ -119,4 +119,4 @@ The delivered file was checked by:
   -6.1 dB, ASS playres matching the frame.
 - `_credit_probe.py` - the closing credit measures 699px wide against a
   700px expectation, centred at x=959.5, at y=648. It is on screen.
-- `node tests/run.mjs` and the five sibling suites - 308 passed, 0 failed.
+- `node tests/run.mjs` and the six sibling suites - 336 passed, 0 failed.

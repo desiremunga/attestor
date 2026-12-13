@@ -87,10 +87,14 @@ async function waitUp() {
   }
   return false;
 }
-async function api(method, p, body, key = BOOT) {
+async function api(method, p, body, key = BOOT, callerAgentId = null) {
   const r = await fetch(`http://127.0.0.1:${PORT}${p}`, {
     method,
-    headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}) },
+    headers: {
+      'Content-Type': 'application/json',
+      ...(key ? { Authorization: `Bearer ${key}` } : {}),
+      ...(callerAgentId ? { 'X-Agent-Id': callerAgentId } : {}),
+    },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   // The body is read ONCE. Calling r.json() and then r.text() reads the
@@ -396,6 +400,78 @@ try {
     entries.some((e) => e.action === 'agent.status'
       && e.detail?.agentId === retireAgent && e.detail?.to === 'active'),
     'active transition present');
+
+  // ---- H24: the chain records WHO made the change -------------------------
+  //
+  // This is the defect this suite was extended for: every audit entry used
+  // to be written with the actor hardcoded to "attestor", so the chain could
+  // say what changed but not who changed it. An unexplained change was, in
+  // practice, unanswerable.
+  const attributed = entries.find((e) => e.action === 'agent.status'
+    && e.detail?.agentId === retireAgent && e.detail?.to === 'active');
+  check('H24 the audit entry records the acting credential',
+    typeof attributed?.actor === 'string' && attributed.actor.startsWith('key:'),
+    `actor ${JSON.stringify(attributed?.actor)}`);
+  check('H24 the actor is the key label, not a generic constant',
+    attributed?.actor === 'key:bootstrap',
+    `actor ${JSON.stringify(attributed?.actor)}`);
+
+  // A SECOND key, with a different label, must produce a DIFFERENT actor.
+  // If every mutation still said "attestor", this check would pass by
+  // accident - which is exactly why the label has to be checked here.
+  const issued = await api('POST', '/api/keys', { label: 'h24-second-key' });
+  check('H24 a second key can be issued', issued.status === 201, `got ${issued.status}`);
+  const secondSecret = issued.body?.key || issued.body?.secret || issued.body?.apiKey;
+  check('H24 the issued key is returned once', !!secondSecret, 'no secret in the response');
+  const secondAgent = await api('POST', '/api/agents', { name: 'h24-second-actor' }, secondSecret);
+  check('H24 the second key can create an agent', secondAgent.status === 201, `got ${secondAgent.status}`);
+  const secondAudit = await api('GET', '/api/audit');
+  const secondEntries = (secondAudit.body?.entries ?? []);
+  const secondEntry = secondEntries.find((e) => e.action === 'agent.create'
+    && e.detail?.agentId === secondAgent.body?.id);
+  check('H24 a different key produces a different actor',
+    secondEntry?.actor === 'key:h24-second-key',
+    `actor ${JSON.stringify(secondEntry?.actor)}`);
+
+  // ---- H25: the caller claim is recorded, and recorded as a CLAIM ---------
+  //
+  // X-Agent-Id is a self-asserted header. It is useful, so it is kept, but
+  // it must never be mistaken for the verified identity, and it must never
+  // become the actor.
+  const claiming = await api('POST', '/api/agents', { name: 'h25-claiming' }, secondSecret, 'claimed-agent-id');
+  check('H25 an agent can be created by a caller that claims an id', claiming.status === 201,
+    `got ${claiming.status}`);
+  const claimAudit = await api('GET', '/api/audit');
+  const claimEntries = (claimAudit.body?.entries ?? []);
+  const claimEntry = claimEntries.find((e) => e.action === 'agent.create'
+    && e.detail?.agentId === claiming.body?.id);
+  check('H25 the claimed agent id is recorded', claimEntry?.detail?.callerAgentId === 'claimed-agent-id',
+    `callerAgentId ${JSON.stringify(claimEntry?.detail?.callerAgentId)}`);
+  check('H25 the claim does not become the actor',
+    claimEntry?.actor === 'key:h24-second-key',
+    `actor ${JSON.stringify(claimEntry?.actor)}`);
+
+  // A caller that claims nothing must not get an invented claim.
+  const noClaim = await api('POST', '/api/agents', { name: 'h25-no-claim' }, secondSecret);
+  check('H25 an agent can be created by a caller that claims nothing', noClaim.status === 201,
+    `got ${noClaim.status}`);
+  const noClaimAudit = await api('GET', '/api/audit');
+  const noClaimEntries = (noClaimAudit.body?.entries ?? []);
+  const noClaimEntry = noClaimEntries.find((e) => e.action === 'agent.create'
+    && e.detail?.agentId === noClaim.body?.id);
+  check('H25 no claim is invented when none was made',
+    noClaimEntry?.detail?.callerAgentId === undefined,
+    `callerAgentId ${JSON.stringify(noClaimEntry?.detail?.callerAgentId)}`);
+
+  // ---- H26: the attribution is INSIDE the hashed chain --------------------
+  //
+  // The actor is part of the content hash, so an actor cannot be edited
+  // after the fact without breaking every later link. If the actor were
+  // stored outside the hash, it would be a mutable label on an immutable
+  // record - worse than no attribution at all.
+  const verify = await api('GET', '/api/audit/verify');
+  check('H26 the chain still verifies after attributed writes',
+    verify.body?.ok === true, `ok ${verify.body?.ok} brokenAt ${verify.body?.brokenAt}`);
 } finally {
   svc.kill();
   node.close();

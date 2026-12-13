@@ -163,6 +163,7 @@ async function main() {
     'attestor_agent_register',
     'attestor_agent_set_status',
     'attestor_agents',
+    'attestor_audit',
     'attestor_permit_issue',
     'attestor_permit_check',
     'attestor_permit_revoke',
@@ -219,6 +220,27 @@ async function main() {
   check('attestor_agents lists the registered agent',
     !agentList.isError && AGENT && agentList.text.includes(AGENT),
     agentList.isError ? agentList.text.slice(0, 160) : agentList.text.split('\n')[0]);
+
+  // --- the evidence surface --------------------------------------------------
+  //
+  // The audit chain is the product's central claim, and it must be readable
+  // through the SAME path an agent uses. These checks prove the chain names
+  // the credential that made each change, rather than a generic actor.
+
+  const audit = await call('attestor_audit', { limit: 10 });
+  check('attestor_audit returns the audit chain',
+    !audit.isError && /INTACT|BROKEN/.test(audit.text),
+    audit.isError ? audit.text.slice(0, 200) : (audit.text.match(/Audit chain: [^.]+\./) || [''])[0]);
+
+  check('attestor_audit names the acting credential',
+    !audit.isError && /actor: key:[A-Za-z0-9._-]+/.test(audit.text),
+    audit.isError ? audit.text.slice(0, 200)
+      : ((audit.text.match(/actor: \S+/) || [''])[0] || 'no actor line'));
+
+  check('attestor_audit shows the chain hash for each entry',
+    !audit.isError && /hash: [0-9a-f]{16,}/.test(audit.text),
+    audit.isError ? audit.text.slice(0, 200)
+      : ((audit.text.match(/hash: \S+/) || [''])[0] || 'no hash line'));
 
   // --- the enforcement path -------------------------------------------------
 
