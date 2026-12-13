@@ -26,7 +26,8 @@
     "service:restart": "node scripts/service-control.js restart",
     "doctor": "node scripts/doctor.mjs",
     "test:api-hardening": "node tests/api-hardening.mjs",
-    "test:takeover": "node tests/takeover-guard.mjs"
+    "test:takeover": "node tests/takeover-guard.mjs",
+    "node:plug-play": "node scripts/node-plug-play.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

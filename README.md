@@ -51,6 +51,7 @@ never left the service.
 | Selective disclosure behind a prover seam (Phase 1: local redaction, **not** ZK) | `GET /api/prover`, `POST /api/disclose` |
 | Explicit, audited removal of an agent that has no evidence | `DELETE /api/agents/:id` |
 | 18 MCP tools for the assistant | `addon/mcp/server.js` |
+| Node plug-and-play readiness check (against a stand-in or a real node) | `npm run node:plug-play` |
 | Operator UI | `addon/mosaic-addon/attestor/renderer/` |
 | Agent knowledge | Mosaic Vault box "Attestor" |
 
@@ -156,6 +157,38 @@ waits, the other needs a rebuild.
 `GET /api/deployment` returns a `readiness` array naming exactly what is
 missing, if anything, and `ready: true` only when the licence is declared
 **and** the node answered.
+
+---
+
+## When the HyperCycle node arrives
+
+The node does not exist yet, so node-side mode is verified against a
+stand-in that speaks the same shape (`GET /info` with a licence, plus the
+AIM slot endpoints). The claim under test is that **the shipped
+installation is ready without a rebuild, a redeploy or a config-file
+edit**.
+
+```
+npm run node:plug-play
+```
+
+That declares node mode **once** with the licence and the node URL, issues
+a permit, and then makes a call naming **neither** the licence nor the URL
+— the declaration must supply both. It then proves the receipt is
+node-witnessed, licence-bound, slot-bound, signed and independently
+verifiable; that a node reporting a **different** licence is refused with
+`409 DEPLOYMENT_MISMATCH`; and that a node that is **down** is reported as
+"not up yet" rather than as misconfigured. It restores the previous
+deployment role on the way out.
+
+To run it against a **real** node:
+
+```
+ATTESTOR_NODE_URL=https://<node> ATTESTOR_NODE_LICENCE=<licence> npm run node:plug-play
+```
+
+The check is a mutation check, so it uses the authenticated path with the
+renderer's own key — it proves the real permission gate, not a bypass.
 
 ---
 
