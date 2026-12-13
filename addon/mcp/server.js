@@ -44,9 +44,10 @@ const API_BASE = process.env.ATTESTOR_API_BASE || 'http://127.0.0.1:8850';
 /**
  * THE KEY.
  *
- * The MCP server needs an API key for the seven tools that require one
+ * The MCP server needs an API key for the eight tools that require one
  * (the registration, permit issue/revoke, attestation, AIM call, deployment
- * declaration and disclosure). The key is NOT embedded in the Mosaic plugin
+ * declaration, disclosure and agent retirement). The key is NOT embedded in
+ * the Mosaic plugin
  * registration - that file is world-readable inside the app's profile and
  * gets copied around during support. Instead the key is read at startup
  * from a local, machine-only file:

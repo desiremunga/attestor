@@ -298,9 +298,11 @@ no panel error), and the Vault box. It exits non-zero if any check fails.
 
 ```
 [  ok  ] the service answers - http://127.0.0.1:8850 - attestor 0.1.0
-[  ok  ] the audit chain is intact - 82 entries, no break
+[  ok  ] the audit chain is intact - 192 entries, no break
 [  ok  ] the service moves no money - moneyMoved=false
-[  ok  ] the MCP server exposes every tool - 17 live tools
+[  ok  ] the audit chain attributes mutations to a credential - key:mosaic-renderer
+[  ok  ] the MCP server exposes every tool - 18 live tools
+[  ok  ] the renderer holds a credential - a credential is stored in the add-on partition
 [  ok  ] the Vault box is seeded - box-1797026850691, 7 topics
 ...
 All checks passed.

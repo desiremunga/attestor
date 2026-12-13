@@ -10,7 +10,7 @@
  * NO CREDENTIAL IN THE REGISTRATION
  *   The registration carries an absolute Node interpreter, an absolute script
  *   path and the loopback API base URL - nothing secret. The API key the MCP
- *   server needs for the seven tools that require one lives in
+ *   server needs for the eight tools that require one lives in
  *   data/mcp-key.json, inside the project directory and NOT inside the app
  *   profile, so it is never copied along with the Mosaic configuration.
  *
