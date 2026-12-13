@@ -31,7 +31,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
-const SCRATCH = path.join(ROOT, 'data', 'test-spend-cap');
+const SCRATCH = path.join(ROOT, 'test-scratch', 'spend-cap');
 const PORT = 8899;
 const NODE_PORT = 8900;
 

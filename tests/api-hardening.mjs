@@ -29,7 +29,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
-const SCRATCH = path.join(ROOT, 'data', 'test-api-hardening');
+const SCRATCH = path.join(ROOT, 'test-scratch', 'api-hardening');
 const PORT = 8901;
 const NODE_PORT = 8902;
 const OTHER_PORT = 8903;   // a stand-in for an internal service

@@ -15,6 +15,15 @@ data/
 
 node_modules/
 npm-debug.log*
+
+# Test scratch state (scratch databases, scratch identities, scratch logs).
+#
+# It lives OUTSIDE data/ on purpose: on a live install data/ is the
+# PRODUCTION evidence folder, and a test run that wrote its scratch there
+# would leave a test database and a test identity sitting beside the real
+# ones - where a well-meaning "clean up the junk" would take the evidence
+# with it.
+test-scratch/
 .DS_Store
 *.log
 

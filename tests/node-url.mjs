@@ -31,7 +31,7 @@ const BASE = `http://127.0.0.1:${PORT}`;
 // that path - so running the suite from a fresh clone writes into someone
 // else's production data directory, next to the real audit chain. The
 // scratch directory is derived from the repo that is running the test.
-const SCRATCH = path.join(ROOT, 'data', 'test-node-url');
+const SCRATCH = path.join(ROOT, 'test-scratch', 'node-url');
 const BOOT = 'att_probe_node_0123456789abcdef';
 
 let pass = 0, fail = 0;
