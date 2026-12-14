@@ -1,6 +1,6 @@
 # Attestor explainer - second cut: the problem with AI agent transactions
 
-A 3 minute 59 second animated explainer that answers the question a
+A 3 minute 55 second animated explainer that answers the question a
 client asks first: **what is broken about AI agent transactions today,
 and what does Attestor do about it?**
 
@@ -10,8 +10,13 @@ so the first six scenes are the problem and the last seven are the
 control, the evidence, and the honest limits.
 
 ```
-final-1080p30.mp4     the deliverable (1920x1080, burned-in subtitles)
+final.mp4            the deliverable (1920x1080, burned-in subtitles)
 ```
+
+`build.py` stamps the quality it built into `final.mp4.quality`. If
+`final.mp4` already exists and was built at a different quality, the build
+goes to `final-<quality>.mp4` instead and says so, so a draft can never
+overwrite the production deliverable.
 
 The closing scene ends on a written credit: **By Desire Munga**.
 
@@ -31,6 +36,8 @@ Same pipeline as `../video/`, unchanged in shape:
 5. `verify.py` checks the result without needing to watch it.
 6. `_credit_probe.py` proves the closing credit is actually on screen in
    the delivered file.
+7. `_badge_check.py` proves the badge row on screen reads 412 automated
+   checks, and not one of the older numbers this cut has shipped.
 
 ## Running it
 
@@ -48,8 +55,9 @@ python -m venv "$VENV"
 "$VENV/Scripts/python" -m manim -r 1920,1080 --fps 30 --media_dir ./media script.py \
     S01 S02 S03 S04 S05 S06 S07 S08 S09 S10 S11 S12 S13
 "$VENV/Scripts/python" build.py 1080p30
-"$VENV/Scripts/python" verify.py final-1080p30.mp4
+"$VENV/Scripts/python" verify.py final.mp4
 "$VENV/Scripts/python" _credit_probe.py
+"$VENV/Scripts/python" _badge_check.py
 ```
 
 ## Scene map
@@ -72,7 +80,7 @@ python -m venv "$VENV"
 
 ## Accuracy
 
-Every number was checked against the repo on 2026-12-12:
+Every number was checked against the repo on 2026-12-14:
 
 - **19 MCP tools**, ten read-only and nine requiring a key. The set is
   asserted by `addon/mcp/setup.js` and `tests/mcp-e2e.mjs`.
@@ -116,15 +124,30 @@ this build:
   backdrop grid.** The grid differs from the background by more than a
   useful threshold, so `_credit_probe.py` discriminates on brightness
   instead.
+- **The badge row MOVES when the badge strings change.** The three pills
+  are laid out with Manim's RIGHT arrangement, so the third one lands
+  wherever the widths of the first two put it. When the middle badge
+  changed from "9 read / 8 keyed" to "10 read / 9 keyed" the row grew
+  and the third pill shifted about eight pixels. A pixel region measured
+  against the old layout lands BESIDE the new digits, not on them, and
+  the correlation measures the gap instead of the text. `_badge_check.py`
+  derives a region per layout and checks the control's badge row against
+  the reference before it believes a score.
 
 ## Verification
 
 The delivered file was checked by:
 
-- `verify.py` - all checks pass at 1920x1080: duration 239.4s against a
+- `verify.py` - all checks pass at 1920x1080: duration 235.1s against a
   236s target, no ink touching the frame edge, no blank frames, 53
-  subtitle cues all inside the video, audio mean -24.7 dB and max
-  -6.1 dB, ASS playres matching the frame.
+  subtitle cues all inside the video, audio mean -25.7 dB and max
+  -6.4 dB, ASS playres matching the frame.
 - `_credit_probe.py` - the closing credit measures 699px wide against a
   700px expectation, centred at x=959.5, at y=648. It is on screen.
+- `_badge_check.py` - the badge row correlates 0.9995 with a rendered
+  reference of "412 automated checks" and 0.4508 with a rendered
+  reference of "336 automated checks". The control - the previous build
+  of this cut, which says 308 - correlates 0.9989 with its own wording
+  and 0.4802 with the current one, so the measurement is reading the
+  text and not the compression.
 - `node tests/run.mjs` and the seven sibling suites - 412 passed, 0 failed.

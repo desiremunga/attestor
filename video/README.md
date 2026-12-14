@@ -142,12 +142,14 @@ verifier metrics — same ink coverage, same subtitle coverage, same audio
 levels. A changed deliverable means a changed input.
 
 That last sentence is load-bearing, and it is why the byte count and the
-hash quoted below are tied to the build they were measured on. Re-wording
-the narration and re-capturing the word timings changes the deliverable:
-the current build is a different size with a different hash, and it still
-reads correctly. Quoting one hash as *the* deliverable's identity would
-be a claim about the file on disk, and it stops being true the moment the
-copy is edited — which is the normal way this video gets updated.
+hash quoted below are tied to the build they were measured on. The current
+build is **1920x1080, 30 fps, 179.87 s, 8,568,664 bytes, md5
+`393109fc1385da2aaf1654589ae48592`**. Re-wording the narration and
+re-capturing the word timings changes the deliverable, so those numbers
+identify *this* build and must be re-stated when the copy is edited.
+Quoting one hash as the deliverable's identity for ever is a claim that
+stops being true the moment the copy changes — which is the normal way
+this video gets updated.
 
 ### The build refuses damaged inputs
 
@@ -185,9 +187,9 @@ exists, still opens, and is now wrong.
 place with `os.replace()` only after ffmpeg exits successfully. A killed or
 failed build leaves the previous deliverable exactly as it was.
 
-Verified by killing a build mid-encode (frame 4494, 6.8 MB written): the
+Verified by killing a build mid-encode (partial 4.7 MB written): the
 partial landed in `_build/final.tmp.mp4` and `final.mp4` kept its md5
-`85d740e89c34a466d01425275c963e85` and its full 8,399,980 bytes — the hash
+`393109fc1385da2aaf1654589ae48592` and its full 8,568,664 bytes — the hash
 and size of the build that experiment ran against, not of every later
 build.
 

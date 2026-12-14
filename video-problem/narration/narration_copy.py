@@ -155,7 +155,7 @@ SCENES = [
         "text": (
             "What exists today is working, not a prototype. "
             "Nineteen agent tools, ten that read and nine that need a key. "
-            "Four hundred and eleven automated checks across eight suites. "
+            "Four hundred and twelve automated checks across eight suites. "
             "Permits, signed receipts, independent verification, price reconciliation, "
             "both deployment modes, an operator console, and a policy only knowledge box."
         ),

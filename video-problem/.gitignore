@@ -19,3 +19,9 @@ audio/durations.json
 final.mp4
 final-*.mp4
 final*.mp4.quality
+
+# Scratch files written by _badge_check.py. It renders reference frames of
+# the badge row and compares them against the delivered video, so it writes
+# probes and rendered references next to the scripts.
+_vp_badge_probe.py
+_vpref_*.png

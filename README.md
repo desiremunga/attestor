@@ -559,6 +559,7 @@ addon/mcp/setup.js      MCP registration + key issuance
 addon/vault/seed-vault.mjs   the Vault box, written through the app
 addon/mosaic-addon/attestor/ the add-on: manifest + renderer
 video/                the three-minute explainer: Manim scenes, Edge TTS narration
+video-problem/        the second cut: what is broken about agent transactions
 addon/scripts/install-addon.js
 scripts/install-service.js    the Windows scheduled task
 scripts/attestor-service.vbs  the hidden launcher
