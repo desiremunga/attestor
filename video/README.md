@@ -137,9 +137,17 @@ If you *do* want to replace the deliverable, delete `final.mp4` and its
 `.quality` stamp first.
 
 The build is **deterministic**: rebuilding from the same scene renders,
-narration and sources reproduced the output byte-for-byte in size (8,399,980
-bytes) with identical verifier metrics — same ink coverage, same subtitle
-coverage, same audio levels. A changed deliverable means a changed input.
+narration and sources reproduced the output byte-for-byte, with identical
+verifier metrics — same ink coverage, same subtitle coverage, same audio
+levels. A changed deliverable means a changed input.
+
+That last sentence is load-bearing, and it is why the byte count and the
+hash quoted below are tied to the build they were measured on. Re-wording
+the narration and re-capturing the word timings changes the deliverable:
+the current build is a different size with a different hash, and it still
+reads correctly. Quoting one hash as *the* deliverable's identity would
+be a claim about the file on disk, and it stops being true the moment the
+copy is edited — which is the normal way this video gets updated.
 
 ### The build refuses damaged inputs
 
@@ -179,7 +187,9 @@ failed build leaves the previous deliverable exactly as it was.
 
 Verified by killing a build mid-encode (frame 4494, 6.8 MB written): the
 partial landed in `_build/final.tmp.mp4` and `final.mp4` kept its md5
-`85d740e89c34a466d01425275c963e85` and its full 8,399,980 bytes.
+`85d740e89c34a466d01425275c963e85` and its full 8,399,980 bytes — the hash
+and size of the build that experiment ran against, not of every later
+build.
 
 The tmp file lives under `_build/`, which is already gitignored.
 
