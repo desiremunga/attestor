@@ -25,6 +25,10 @@ The closing scene ends on a written credit: **By Desire Munga**.
 The current deliverable is **1920x1080, 30 fps, 235.10 s, 11,414,919
 bytes, md5 `79229319d49e917354aecaea43eb74cb`**.
 
+It is published as a release asset —
+`attestor-the-problem-and-the-answer-1080p30.mp4` at
+[releases/tag/v0.1.0](https://github.com/desiremunga/attestor/releases/tag/v0.1.0).
+
 That number is reproducible, not incidental: rebuilding from the same
 scene renders, narration and sources reproduces the file byte-for-byte,
 with identical verifier metrics — same ink coverage, same subtitle
