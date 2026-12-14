@@ -81,6 +81,24 @@
 
   <div class="strip" id="colour-key"></div>
 
+  <!--
+    THE EVIDENCE CLASS FILTER.
+    It sits above every tab, because a class filter that only exists on one
+    panel is a filter the operator forgets about on the others. The counts
+    beside it are the service's WHOLE-CHAIN counts, never counts derived
+    from whatever list happens to be on screen.
+  -->
+  <div class="strip" id="class-filter-strip">
+    <span class="key-title">Evidence class</span>
+    <select id="evidence-class-filter">
+      <option value="">All evidence (not filtered)</option>
+      <option value="production">production only</option>
+      <option value="testing">testing only</option>
+      <option value="unclassified">unclassified only</option>
+    </select>
+    <span id="evidence-class-counts" class="filter-counts">counts not loaded</span>
+  </div>
+
   <div class="banner bad" id="banner-offline" hidden>
     <span class="banner-title">Service not running</span>
     <span class="banner-body" id="banner-offline-text"></span>
@@ -100,6 +118,7 @@
     <button class="tab" data-tab="agents">Agents</button>
     <button class="tab" data-tab="prices">Prices</button>
     <button class="tab" data-tab="audit">Audit</button>
+    <button class="tab" data-tab="evidence">Evidence</button>
   </nav>
 
   <main id="main">
@@ -271,7 +290,7 @@
           <table id="permits-table">
             <thead><tr>
               <th>Agent</th><th>Slot</th><th>Endpoint</th><th>Scope</th>
-              <th>Expiry</th><th>Spend cap</th><th>Status</th>
+              <th>Expiry</th><th>Spend cap</th><th>Status</th><th>Class</th>
             </tr></thead>
             <tbody id="permit-rows"></tbody>
           </table>
@@ -315,11 +334,12 @@
       <div class="card">
         <h4>Attested outcomes</h4>
         <p class="denominator">Two independent axes: <strong>price status</strong> compares the node&rsquo;s observed quote against the operator&rsquo;s declared price (unverified means no observation to compare), and <strong>attestation</strong> says whether the receipt&rsquo;s signature verifies (unchecked means it has not been checked yet).</p>
+        <p class="denominator" id="outcomes-denominator">Every attested outcome, with the evidence class it was read under.</p>
         <div class="table-wrap">
           <table id="outcomes-table">
             <thead><tr>
               <th>Agent</th><th>Endpoint</th><th>Declared</th><th>Observed quote</th>
-              <th>Price status</th><th>Witness</th><th>Attestation</th><th>Recorded</th>
+              <th>Price status</th><th>Witness</th><th>Attestation</th><th>Recorded</th><th>Class</th>
             </tr></thead>
             <tbody id="outcome-rows"></tbody>
           </table>
@@ -375,11 +395,11 @@
 
         <div class="card">
           <h4>Registered agents</h4>
-          <p class="denominator">The actors permits can be issued to.</p>
+          <p class="denominator" id="agents-denominator">The actors permits can be issued to.</p>
           <div class="table-wrap">
             <table id="agents-table">
               <thead><tr>
-                <th>Agent</th><th>Name</th><th>Kind</th><th>Status</th><th>Public key</th><th>Retire</th>
+                <th>Agent</th><th>Name</th><th>Kind</th><th>Status</th><th>Public key</th><th>Class</th><th>Retire</th>
               </tr></thead>
               <tbody id="agents-rows"></tbody>
             </table>
@@ -500,12 +520,95 @@
         <div class="table-wrap">
           <table id="audit-table">
             <thead><tr>
-              <th>Seq</th><th>Time</th><th>Action</th><th>Actor</th><th>Detail</th><th>Hash</th>
+              <th>Seq</th><th>Time</th><th>Action</th><th>Actor</th><th>Detail</th><th>Hash</th><th>Class</th>
             </tr></thead>
             <tbody id="audit-rows"></tbody>
           </table>
         </div>
         <div id="audit-empty" class="empty" hidden>No audit entries yet.</div>
+      </div>
+    </section>
+
+    <!-- ================= EVIDENCE ================= -->
+    <section class="panel" data-panel="evidence">
+      <div class="panel-head">
+        <h3>Evidence</h3>
+        <div class="actions">
+          <button id="evidence-refresh" class="ghost">Refresh</button>
+        </div>
+      </div>
+      <p class="denominator">
+        The evidence class of a credential or an agent: production, testing or unclassified.
+        The class is an operator policy, recorded against a stable id and audited like any
+        other change.
+      </p>
+
+      <div class="kpis" id="evidence-kpis"></div>
+
+      <div class="notice" id="evidence-notice" hidden></div>
+
+      <div class="split">
+        <div class="card">
+          <h4>Declare a class</h4>
+          <p class="denominator">
+            The class is an explicit operator decision. It is never inferred from a
+            credential&rsquo;s name: &lsquo;mcp-integration&rsquo; is NOT automatically test and
+            &lsquo;bootstrap&rsquo; is NOT automatically production. It is stored against a stable
+            id, so a label can be taken again without moving the declaration with it. The change
+            is itself audited, naming the credential that made it, and no history is rewritten -
+            a chain entry keeps the class it had when it was written, and a pre-attribution
+            entry stays unclassified for ever.
+          </p>
+          <div class="form-grid">
+            <label>Subject type
+              <select id="evidence-subject-type">
+                <option value="credential">credential</option>
+                <option value="agent">agent</option>
+              </select>
+            </label>
+            <label>Subject
+              <input id="evidence-subject" type="text" placeholder="label or id" />
+            </label>
+            <label>Class
+              <select id="evidence-class">
+                <option value="production">production</option>
+                <option value="testing">testing</option>
+                <option value="unclassified">unclassified (withdraws the declaration)</option>
+              </select>
+            </label>
+            <label>Reason
+              <input id="evidence-note" type="text" placeholder="optional" />
+            </label>
+          </div>
+          <div class="form-actions">
+            <button id="evidence-declare">Declare class</button>
+            <span id="evidence-declare-status" class="action-status"></span>
+          </div>
+        </div>
+
+        <div class="card">
+          <h4>What the class means</h4>
+          <p class="denominator" id="evidence-key-denominator">
+            The class vocabulary is separate from the five state colours: a class says WHO
+            the evidence belongs to, not whether it is good, bad or unverified.
+          </p>
+          <div id="evidence-key"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h4>Declarations on record</h4>
+        <p class="denominator" id="evidence-denominator">Class declarations held by the service.</p>
+        <div class="table-wrap">
+          <table id="evidence-table">
+            <thead><tr>
+              <th>Subject</th><th>Type</th><th>Class</th><th>Reason</th>
+              <th>Set by</th><th>Set at</th><th>Withdraw</th>
+            </tr></thead>
+            <tbody id="evidence-rows"></tbody>
+          </table>
+        </div>
+        <div id="evidence-empty" class="empty" hidden>No class declarations on record.</div>
       </div>
     </section>
   </main>

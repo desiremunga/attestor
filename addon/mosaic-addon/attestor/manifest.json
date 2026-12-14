@@ -1,9 +1,9 @@
 {
   "manifestVersion": 1,
   "id": "attestor",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "name": "Attestor",
-  "description": "Scoped revocable permits bound to a slot and endpoint, spend caps enforced before the call, signed attestations, price reconciliation, hash-linked audit. Disclosure is local redaction, not ZK.",
+  "description": "Scoped revocable permits, spend caps enforced before the call, signed attestations, price reconciliation, hash-linked audit, and an evidence-class policy separating production from testing.",
   "author": "Attestor",
   "ipcNamespace": "attestor",
   "minAppVersion": "0.1.7",

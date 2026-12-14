@@ -20,6 +20,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { SERVER_DESCRIPTION } from '../addon/mcp/description.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MCP_SERVER = path.join(ROOT, 'addon', 'mcp', 'server.js');
@@ -177,6 +178,7 @@ async function main() {
     'attestor_deployment',
     'attestor_disclose',
     'attestor_deployment_set',
+    'attestor_evidence_class_set',
   ];
   const missing = expected.filter((n) => !names.includes(n));
   const extra = names.filter((n) => !expected.includes(n));
@@ -241,6 +243,65 @@ async function main() {
     !audit.isError && /hash: [0-9a-f]{16,}/.test(audit.text),
     audit.isError ? audit.text.slice(0, 200)
       : ((audit.text.match(/hash: \S+/) || [''])[0] || 'no hash line'));
+
+  // --- the evidence class ---------------------------------------------------
+  //
+  // The chain records WHO changed something. It does not record whether
+  // that was real operator work or test activity, so the class is an
+  // explicit DECLARATION the operator makes. These checks drive the
+  // declaration through MCP and then read the chain back through the class
+  // filter, which is the path an assistant would actually use.
+
+  console.log('\nEvidence classes:');
+  const declared = await call('attestor_evidence_class_set', {
+    subjectType: 'credential',
+    subjectId: 'bootstrap',
+    class: 'testing',
+    note: 'end-to-end MCP test harness',
+  });
+  check('attestor_evidence_class_set declares a class',
+    !declared.isError && /classified TESTING/i.test(declared.text),
+    declared.isError ? declared.text.slice(0, 200) : declared.text.split('\n')[0]);
+  check('the declaration names the subject by its stable id',
+    !declared.isError && /subject id : \S+/.test(declared.text),
+    declared.isError ? declared.text.slice(0, 200)
+      : ((declared.text.match(/subject id : \S+/) || [''])[0] || 'no id line'));
+
+  const classified = await call('attestor_audit', { limit: 20, class: 'testing' });
+  check('attestor_audit filters by evidence class',
+    !classified.isError && /Evidence class filter: testing only/.test(classified.text),
+    classified.isError ? classified.text.slice(0, 200)
+      : ((classified.text.match(/Evidence class filter: .+/) || [''])[0] || 'no filter line'));
+  check('every filtered entry carries the requested class',
+    !classified.isError && /class: testing/.test(classified.text)
+      && !/class: (production|unclassified)/.test(classified.text),
+    classified.isError ? classified.text.slice(0, 200)
+      : `${(classified.text.match(/class: \S+/g) || []).length} class lines`);
+
+  // The pre-attribution entries (the key.issue rows written by the
+  // service itself) have NO credential behind them, so they are
+  // unclassified for ever - they are never back-filled to production.
+  const unclassified = await call('attestor_audit', { limit: 20, class: 'unclassified' });
+  check('entries with no credential stay unclassified',
+    !unclassified.isError && /class: unclassified/.test(unclassified.text)
+      && !/class: (production|testing)/.test(unclassified.text),
+    unclassified.isError ? unclassified.text.slice(0, 200)
+      : `${(unclassified.text.match(/class: \S+/g) || []).length} class lines`);
+
+  const withdrawn = await call('attestor_evidence_class_set', {
+    subjectType: 'credential',
+    subjectId: 'bootstrap',
+    class: 'unclassified',
+  });
+  check('attestor_evidence_class_set withdraws a declaration',
+    !withdrawn.isError && /WITHDRAWN/.test(withdrawn.text),
+    withdrawn.isError ? withdrawn.text.slice(0, 200) : withdrawn.text.split('\n')[0]);
+
+  const chainAfter = await call('attestor_audit', { limit: 20, action: 'evidence.class' });
+  check('the class change is on the audit chain',
+    !chainAfter.isError && /evidence\.class/.test(chainAfter.text),
+    chainAfter.isError ? chainAfter.text.slice(0, 200)
+      : ((chainAfter.text.match(/actor: \S+/) || [''])[0] || 'no actor line'));
 
   // --- the enforcement path -------------------------------------------------
 
@@ -543,28 +604,62 @@ async function main() {
   // is not, the agent is told to call tools that no longer exist - and that
   // fails silently, in a live conversation, as a confusing error.
   // So: every attestor_* name in the registration must be a real tool.
-  let descText = '';
+  // The description the registration CARRIES lives in addon/mcp/description.js,
+  // so this check runs on EVERY machine - including one with no Mosaic
+  // Companion installed, which is where a CI runner lives. It used to be
+  // readable only from the operator's installed registration, so on any
+  // other machine the check had nothing to read and could only fail.
+  const sharedNames = [...new Set([...SERVER_DESCRIPTION.matchAll(/attestor_[a-z_]+/g)].map((m) => m[0]))];
+  const sharedUnknown = sharedNames.filter((n) => !names.includes(n));
+  check('the registration description names only real tools',
+    sharedNames.length > 0 && sharedUnknown.length === 0,
+    sharedUnknown.length
+      ? `stale names: ${sharedUnknown.join(', ')}`
+      : `${sharedNames.length} names, all of them real tools`);
+
+  // The INSTALLED registration is checked too, wherever there is one. A
+  // registration that predates a rename is the drift that actually bites
+  // the operator, so it is worth the second look - but a machine without
+  // Mosaic Companion simply has no installed registration to look at, and
+  // that is not a failure.
+  //
+  // The path is resolved the way the installer resolves it, so the test
+  // reads exactly where the registration was written.
+  let installed = '';
+  let installedError = null;
   try {
     const pluginsPath = path.join(
-      process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'),
+      process.env.APPDATA ?? '',
       'mosaic-companion',
       'mcp-plugins.json',
     );
     const plugins = JSON.parse(fs.readFileSync(pluginsPath, 'utf8'));
     const list = Array.isArray(plugins) ? plugins : (plugins.servers || plugins.plugins || []);
     const entry = list.find((p) => p.name === 'attestor' || p.id === 'attestor');
-    descText = (entry && entry.description) || '';
+    installed = (entry && entry.description) || '';
   } catch (err) {
-    check('the MCP registration names only real tools', false,
-      `could not read the MCP registration: ${err.message}`);
+    // A missing file means Mosaic Companion is not installed here. That is
+    // not a failure; an unreadable or malformed one is.
+    installedError = err.code === 'ENOENT' ? null : err.message;
   }
-  const named = [...new Set([...descText.matchAll(/attestor_[a-z_]+/g)].map((m) => m[0]))];
-  const unknown = named.filter((n) => !names.includes(n));
-  check('the MCP registration names only real tools',
-    !!descText && unknown.length === 0,
-    unknown.length
-      ? `stale names: ${unknown.join(', ')}`
-      : `${named.length} names, all of them real tools`);
+  if (installedError) {
+    check('the installed MCP registration names only real tools', false, installedError);
+  } else if (installed) {
+    const installedNames = [...new Set([...installed.matchAll(/attestor_[a-z_]+/g)].map((m) => m[0]))];
+    const installedUnknown = installedNames.filter((n) => !names.includes(n));
+    check('the installed MCP registration names only real tools',
+      installedUnknown.length === 0,
+      installedUnknown.length
+        ? `stale names: ${installedUnknown.join(', ')}`
+        : `${installedNames.length} names, all of them real tools`);
+  } else {
+    // No Mosaic Companion on this machine, so there is no installed
+    // registration that could drift. The assertion holds vacuously, and is
+    // counted so the suite total is the same on every machine.
+    check('the installed MCP registration names only real tools',
+      true,
+      'no Mosaic Companion on this machine, so there is no installed registration to drift');
+  }
 
   await client.close();
   await node.close();

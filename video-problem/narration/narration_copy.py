@@ -20,11 +20,12 @@ explainer about evidence and control.
 FACTS RULE: every number and claim below was checked against the repo and
 the docs on 2026-12-12. Do not add a number here without checking it.
 
-  - 18 MCP tools: ten read-only, eight requiring a key.
+  - 19 MCP tools: ten read-only, nine requiring a key.
     (addon/mcp/server.js and tests/mcp-e2e.mjs both assert the exact set.)
-  - 336 automated checks passing, across seven suites:
-    159 integration/security, 61 MCP end-to-end, 63 API hardening,
-    13 takeover guard, 14 route sweep, 12 node-URL, 14 spend-cap.
+  - 412 automated checks passing, across eight suites:
+    159 integration/security, 69 MCP end-to-end, 63 API hardening,
+    68 evidence class, 13 takeover guard, 14 route sweep, 12 node-URL,
+    14 spend-cap.
   - x402 signs a receipt on every 200, but that receipt carries no amount
     and no hash of the delivered content. (docs/MARKET-LANDSCAPE.md 1.1)
   - AP2 evidences authorised intent and the transaction, not delivery.
@@ -153,8 +154,8 @@ SCENES = [
         "id": "11_what_exists",
         "text": (
             "What exists today is working, not a prototype. "
-            "Seventeen agent tools, nine that read and eight that need a key. "
-            "Three hundred and thirty six automated checks across seven suites. "
+            "Nineteen agent tools, ten that read and nine that need a key. "
+            "Four hundred and eleven automated checks across eight suites. "
             "Permits, signed receipts, independent verification, price reconciliation, "
             "both deployment modes, an operator console, and a policy only knowledge box."
         ),

@@ -10,7 +10,7 @@
  * NO CREDENTIAL IN THE REGISTRATION
  *   The registration carries an absolute Node interpreter, an absolute script
  *   path and the loopback API base URL - nothing secret. The API key the MCP
- *   server needs for the eight tools that require one lives in
+ *   server needs for the nine tools that require one lives in
  *   data/mcp-key.json, inside the project directory and NOT inside the app
  *   profile, so it is never copied along with the Mosaic configuration.
  *
@@ -27,6 +27,7 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync, copyFileSync, chmodSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { SERVER_DESCRIPTION } from './description.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..', '..');
@@ -268,45 +269,7 @@ export function register() {
   const entry = {
     id: SERVER_ID,
     name: SERVER_NAME,
-    description:
-      'Attestor - the authority and attestation plane for Mosaic agents. ' +
-      'Scoped, expiring, revocable permits that decide what an agent may do; signed outcome attestations that ' +
-      'prove what an agent did; price reconciliation against a node licence\'s declared price_per_outcome; a ' +
-      'hash-linked audit chain that makes the whole history tamper-evident; a proof-of-n^2-work EVIDENCE PACK for a ' +
-      'node operator; and the licence-custody retention metric (retained humans x 1024 licences). ' +
-      'EIGHTEEN tools in total: ten that read and eight that require a key. ' +
-      'READ TOOLS (no API key needed): attestor_status, attestor_agents, attestor_permit_check, ' +
-      'attestor_verify_attestation, attestor_receipts, attestor_price_check, attestor_proof_of_work, ' +
-      'attestor_retained_users, attestor_audit, attestor_deployment. ' +
-      'WRITE TOOLS (require an API key): attestor_agent_register, attestor_agent_set_status, ' +
-      'attestor_permit_issue, attestor_permit_revoke, attestor_attest_outcome, attestor_call_aim, ' +
-      'attestor_deployment_set, attestor_disclose. ' +
-      'That is EIGHT tools that require a key: the disclosure tool needs one as well, because the API ' +
-      'authenticates every call that hands out a signature. ' +
-      'RETIRING AN AGENT: attestor_agent_set_status suspends or restores an agent. An agent that holds ' +
-      'evidence can never be deleted - the evidence is never deleted - so suspension is how it is put down: ' +
-      'its permits and outcomes are kept, but it authorises nothing and is issued no new permits. ' +
-      'AUDIT: attestor_audit reads the hash-linked audit chain and shows the ACTING CREDENTIAL behind each ' +
-      'entry, so "who changed this" is answerable from the record itself rather than inferred. ' +
-      'DEPLOYMENT: attestor_deployment reports which side this instance is on - "buyer" (it observes a node, so ' +
-      'its receipts are the buyer\'s evidence) or "node" (it IS the operator\'s own witness, so its receipts are the ' +
-      'node\'s evidence). attestor_deployment_set DECLARES that role. The role is signed into every receipt, so a ' +
-      'verifier can tell which kind of evidence it holds; it is the witness\'s own declaration, not a third-party ' +
-      'fact. A node-side witness may only sign receipts about the node it declared. ' +
-      'NODE MODE IS PLUG AND PLAY: declare the node licence and URL once, and attestor_call_aim then needs no ' +
-      'nodeUrl at all - it defaults to the declared node. attestor_deployment_set and attestor_deployment report ' +
-      'whether that node is LIVE (it answered /info) or merely DOWN. A node that is down is a correct ' +
-      'configuration, not an error: the same installation produces evidence as soon as the node starts, with ' +
-      'nothing rebuilt, redeployed or re-declared. ' +
-      'DISCLOSURE: attestor_disclose releases selected fields of an attested outcome plus the issuer\'s signature ' +
-      'over the full record. The Phase 1 scheme is local redaction and is NOT zero-knowledge - it proves what was ' +
-      'disclosed, not what was withheld. A ZK prover plugs into the same seam later. ' +
-      'THE CORRECT RHYTHM: a permit can only be issued to a REGISTERED agent, so register the agent ' +
-      'first; then check the permit, then make the call THROUGH the permit with attestor_call_aim so ' +
-      'enforcement is not optional - the outcome is recorded and signed by construction. ' +
-      'MONEY NEVER MOVES THROUGH THIS SERVER: there is no tool that executes a payment, settles an outcome, signs a ' +
-      'transaction or pays a node. A 402 Payment Required is surfaced as a price observation and nothing is paid. ' +
-      'The proof-of-work pack corroborates an operator\'s own claim; it does NOT compute the HyperCycle tilling score.',
+    description: SERVER_DESCRIPTION,
     transport: 'stdio',
     command: process.execPath,
     args: [SERVER_SCRIPT],

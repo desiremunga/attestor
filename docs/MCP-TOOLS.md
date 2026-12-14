@@ -1,7 +1,7 @@
 # Attestor MCP tools (authoritative)
 
 The MCP server is `addon/mcp/server.js`, registered into Mosaic as the
-`attestor` stdio plugin. It exposes exactly **18 tools** — no more, no fewer.
+`attestor` stdio plugin. It exposes exactly **19 tools** — no more, no fewer.
 
 `tests/mcp-e2e.mjs` asserts this list FIRST, before any behaviour is tested.
 A rename therefore fails loudly in the test suite rather than silently in the
@@ -47,7 +47,7 @@ These work without a credential.
 | `attestor_proof_of_work` | The proof-of-n²-work **evidence pack**. Corroborates an operator's own claim; does **not** compute the HyperCycle tilling score. |
 | `attestor_retained_users` | Licence-custody retention metric: installs, retained installs, `licencesPotential` (retained × 1024). |
 | `attestor_deployment` | Which side this instance is on: `buyer` or `node`, plus the active proof scheme. |
-| `attestor_audit` | The recent audit-chain entries with the **acting credential**, the detail and the chain hash, plus the chain-integrity verdict. Use it to answer "who changed this" and "has the record been altered". |
+| `attestor_audit` | The recent audit-chain entries with the **acting credential**, the **evidence class**, the detail and the chain hash, plus the chain-integrity verdict. Use it to answer "who changed this" and "has the record been altered". Optional `class` filter (`production`, `testing`, `unclassified`) narrows the chain to one class; the filter is applied before the row limit, so a filtered list is the whole matching population and not a page of it. |
 
 ## Key-requiring tools — these need an API key
 
@@ -60,9 +60,35 @@ These work without a credential.
 | `attestor_attest_outcome` | Record an attested outcome against a permit, producing the signed receipt. |
 | `attestor_call_aim` | Call a HyperCycle AIM node **through** the permit check. |
 | `attestor_deployment_set` | Declare which side this instance is on: `buyer` or `node`. In `node` mode the node licence is required. |
+| `attestor_evidence_class_set` | Declare whether a credential or an agent belongs to **production** or **testing** evidence, so real operator work can be read apart from test activity. The class is the operator's **explicit** decision: it is never inferred from a credential's or an agent's name — `mcp-integration` is not automatically test and `bootstrap` is not automatically production. It is stored against the subject's **stable id**, so a later credential taking an old label does not reclassify the old evidence. `class: 'unclassified'` withdraws a declaration. **No history is rewritten** — an entry's class is derived at read time from the credential that made it, and entries written before credential attribution existed stay unclassified for ever. The change is itself audited, naming the credential that made it. |
 | `attestor_disclose` | Selective disclosure of one attested outcome — the requested fields plus the issuer's signature over the full record. Phase 1 is local redaction, **not** zero-knowledge. It needs a key because the API authenticates every call that hands out a signature. |
 
-That is **8 key-requiring tools** and **10 read-only tools**: 18 in total.
+That is **9 key-requiring tools** and **10 read-only tools**: 19 in total.
+
+### Evidence classes — separating test activity from real operator activity
+
+The audit chain answers **who** changed something. It does not answer
+**whether that was real operator work or test activity** — a probe, a
+harness and a verifier leave records shaped exactly like an operator's
+records. So the class is a **declaration**, not a guess:
+
+| Rule | Why |
+| --- | --- |
+| The class is never inferred from a label | A label says which *consumer* the credential is for, not what the operator was doing. An operator may drive production work through the MCP integration; a test harness may hold the bootstrap key. |
+| The declaration is stored against a **stable id** | A label can be taken again by a later credential. A label-keyed class would silently reclassify the old evidence the moment the name was reused. |
+| An old label's evidence is bridged through the credential's **validity window** | The chain records only `key:<label>`. Resolving that label to the *current* holder would move the old credential's evidence onto the new credential's class. |
+| **No history is rewritten** | The chain's own rows are untouched. The class of an entry is derived at read time; entries written before attribution existed stay `unclassified` for ever. Absence of a proven credential is not proof of test activity. |
+| A permit and an outcome inherit their **agent's** class | Reclassifying an agent moves its permits and outcomes with it, and there is no second copy to keep in sync. |
+| A class change is **audited** | A change nobody can audit is a change the feature cannot deliver. The audit entry names the verified credential that made it. |
+
+`unclassified` is a first-class answer, not an error and not a default for
+"production". An operator who has not decided must be able to see that
+nobody has decided.
+
+The console carries the same surface: a class filter on the audit,
+permit, outcome and agent lists, a class badge on every row, per-class
+KPI counts taken from the service's whole-chain totals, and a panel where
+the declarations on record are visible and can be withdrawn.
 
 ## `attestor_call_aim` — the enforcement path
 

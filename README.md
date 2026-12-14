@@ -50,7 +50,8 @@ never left the service.
 | Deployment role: buyer-side client or node-side witness | `GET /api/deployment`, `POST /api/deployment` |
 | Selective disclosure behind a prover seam (Phase 1: local redaction, **not** ZK) | `GET /api/prover`, `POST /api/disclose` |
 | Explicit, audited removal of an agent that has no evidence | `DELETE /api/agents/:id` |
-| 18 MCP tools for the assistant | `addon/mcp/server.js` |
+| Evidence classes: explicit production/testing policy over credentials and agents | `GET/POST/DELETE /api/evidence/classes` |
+| 19 MCP tools for the assistant | `addon/mcp/server.js` |
 | Node plug-and-play readiness check (against a stand-in or a real node) | `npm run node:plug-play` |
 | Operator UI | `addon/mosaic-addon/attestor/renderer/` |
 | Agent knowledge | Mosaic Vault box "Attestor" |
@@ -70,6 +71,35 @@ authority by setting a header.
 Entries written before this attribution existed keep the older generic actor.
 The chain is append-only, so history is never rewritten to look better than it
 was.
+
+### Which of it is real work and which is test activity
+
+The chain answers **who**. It does not answer **whether** the change was real
+operator work or test activity — a probe, a harness and a verifier leave
+records shaped exactly like an operator's records. So the evidence class is an
+**explicit operator declaration**, never a guess:
+
+- The class is `production`, `testing` or `unclassified`. `unclassified` is a
+  real answer: nobody has decided, and the console says so.
+- It is **never inferred from a label**. `mcp-integration` is not automatically
+  test and `bootstrap` is not automatically production — a label says which
+  *consumer* a credential is for, not what the operator was doing with it.
+- It is stored against the subject's **stable id**, not its label, because a
+  label can be taken again by a later credential. An old label's evidence is
+  bridged through that credential's validity window, so reuse cannot silently
+  reclassify old evidence.
+- **No history is rewritten.** An entry's class is *derived at read time* from
+  the credential that made it; entries written before attribution existed stay
+  `unclassified` for ever. Absence of a proven credential is not proof of test
+  activity.
+- A permit and an outcome inherit the class of their **agent**.
+- The declaration is itself **audited**, naming the verified credential that
+  made it.
+
+Declare and read it over HTTP (`GET/POST/DELETE /api/evidence/classes`), over
+MCP (`attestor_evidence_class_set`, and `attestor_audit`'s optional `class`
+filter), or in the console, which carries a class filter, a badge on every
+row and per-class counts taken from the service's whole-chain totals.
 
 ### What a call is allowed to reach
 
@@ -301,7 +331,7 @@ no panel error), and the Vault box. It exits non-zero if any check fails.
 [  ok  ] the audit chain is intact - 192 entries, no break
 [  ok  ] the service moves no money - moneyMoved=false
 [  ok  ] the audit chain attributes mutations to a credential - key:mosaic-renderer
-[  ok  ] the MCP server exposes every tool - 18 live tools
+[  ok  ] the MCP server exposes every tool - 19 live tools
 [  ok  ] the renderer holds a credential - a credential is stored in the add-on partition
 [  ok  ] the Vault box is seeded - box-1797026850691, 7 topics
 ...
@@ -412,10 +442,13 @@ pretending to work.
 ## Tests
 
 ```bash
-npm test            # 139 integration + security checks against a scratch database
-npm run test:mcp    # 52 MCP end-to-end checks against its own scratch service
-npm run test:routes # 14 route-sweep checks, including every POST route's refusal path
-npm run test:all
+npm test                 # 159 integration + security checks against a scratch database
+npm run test:mcp         # 69 MCP end-to-end checks against its own scratch service
+npm run test:routes      # 14 route-sweep checks, including every POST route's refusal path
+npm run test:api-hardening # 63 HTTP edge checks
+npm run test:evidence-class # 68 evidence-class checks
+npm run test:takeover    # 13 install-ownership checks
+npm run test:all         # all of the above: 412 checks
 ```
 
 The integration suite runs against a **scratch** database — the scratch paths
@@ -498,7 +531,7 @@ zero-knowledge, and that evidence is retained rather than deleted.
 | File | What |
 | --- | --- |
 | `docs/API-CONTRACT.md` | The authoritative HTTP API |
-| `docs/MCP-TOOLS.md` | The authoritative list of 18 MCP tools |
+| `docs/MCP-TOOLS.md` | The authoritative list of 19 MCP tools |
 | `docs/BUSINESS-BRIEF.md` | Client-facing pitch: the argument, the segments, the sourced regulatory drivers, the competitive landscape, and the honest limits |
 | `docs/MARKET-LANDSCAPE.md` | The full sourced market research behind §9 of the brief — payment protocols, observability, the IETF receipts cluster, procurement demand |
 
@@ -509,7 +542,7 @@ zero-knowledge, and that evidence is retained rather than deleted.
 ```
 backend/lib/db.js       storage, permits, outcomes, signing, prices, retention, audit chain
 backend/server.js       the loopback API
-addon/mcp/server.js     the MCP server (18 tools)
+addon/mcp/server.js     the MCP server (19 tools)
 addon/mcp/setup.js      MCP registration + key issuance
 addon/vault/seed-vault.mjs   the Vault box, written through the app
 addon/mosaic-addon/attestor/ the add-on: manifest + renderer

@@ -898,9 +898,9 @@ class S11(TimedScene):
         self.wait(0.6)
 
         badges = VGroup(
-            self._badge("18 agent tools", BUYER),
-            self._badge("9 read / 8 keyed", MUTED),
-            self._badge("336 automated checks", NODE),
+            self._badge("19 agent tools", BUYER),
+            self._badge("10 read / 9 keyed", MUTED),
+            self._badge("412 automated checks", NODE),
         ).arrange(RIGHT, buff=0.38).move_to(DOWN * 1.55)
 
         for b in badges:
