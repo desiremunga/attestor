@@ -131,6 +131,43 @@ body {
 .key-name { color: var(--fg); font-weight: 600; }
 .key-what { color: var(--muted); }
 
+/* The CLASS key is a second group inside the same strip. It is separated
+   from the state colours by a rule so nobody reads a class hue as a
+   state meaning. */
+.key-title-second {
+  margin-left: 6px; padding-left: 14px; border-left: 1px solid var(--border);
+}
+
+/* --- the evidence class filter strip --------------------------------------- */
+
+/* The filter lives above every tab, because a filter that only exists on
+   one panel is a filter the operator forgets about on the others. */
+#class-filter-strip { background: var(--surface-2); }
+#class-filter-strip select { font-size: 12px; padding: 4px 8px; min-width: 0; }
+.filter-counts {
+  color: var(--muted); font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* --- the class badge -------------------------------------------------------- */
+
+/*
+   A CLASS BADGE IS NOT A STATE PILL.
+
+   The five state colours are reserved (green good, blue informational,
+   amber attention, red failed, slate no data), so a class badge carries
+   its own hue through --tone and never borrows a state meaning. The
+   colour comes from the fixed CLASS_COLORS table in app.js, never from
+   the value itself.
+*/
+.class-badge {
+  display: inline-block; padding: 2px 8px; border-radius: 999px;
+  font-size: 11px; font-weight: 600; white-space: nowrap;
+  color: var(--tone, var(--slate));
+  border: 1px solid var(--tone, var(--slate));
+  background: var(--surface-2);
+}
+
 /* --- banners --------------------------------------------------------------- */
 
 /* Only a transport failure may use the offline banner. A refusal gets its

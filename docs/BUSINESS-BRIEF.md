@@ -271,10 +271,11 @@ one third-party AI service, and one node operator on the supply side.
 | Buyer-side and node-side modes | Implemented, role signed into every receipt |
 | Node-mode plug-and-play | Declared once; calls then default to the declared node; foreign-node receipts refused. Verified end to end against the shipped service by `npm run node:plug-play` (18 checks) |
 | Selective disclosure | Real provider seam; Phase 1 provider is explicitly non-ZK |
-| MCP tools for the assistant | 18 tools, registered and live |
-| Operator UI in Mosaic | Six panels, deployment/liveness/readiness, evidence console |
+| MCP tools for the assistant | 19 tools, registered and live |
+| Operator UI in Mosaic | Seven panels, deployment/liveness/readiness, evidence console, evidence-class policy and filter |
 | Agent knowledge base | Vault box, policy prose only — no PHI, no keys, no clinical text |
-| Test suite | 336 automated checks passing (159 integration/security, 61 MCP end-to-end, 63 API hardening, 13 takeover guard, 14 route sweep, 12 node-URL, 14 spend-cap) |
+| Test suite | 411 automated checks passing (159 integration/security, 68 MCP end-to-end, 63 API hardening, 68 evidence class, 13 takeover guard, 14 route sweep, 12 node-URL, 14 spend-cap) |
+| Evidence classification | Explicit operator policy separating production evidence from testing evidence, by credential and by agent. Never inferred from a credential's name; stored against a stable id; no history rewritten; every change audited |
 
 ---
 

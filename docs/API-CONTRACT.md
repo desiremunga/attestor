@@ -137,7 +137,7 @@ redeployed or re-declared.
    declaration: "This pack corroborates an operator's own performance claim. It does not compute the HyperCycle tilling score." }`
 
 ## Audit chain
-`GET /api/audit?limit=` → `{ entries: [ { seq, ts, action, actor, detail, hash, prevHash } ] }`
+`GET /api/audit?limit=&action=&class=` → `{ entries: [ { seq, ts, action, actor, detail, hash, prevHash, evidenceClass, credentialLabel } ] }`
 
 The `actor` is the **verified credential** that made the change, rendered as
 `key:<label>` (for example `key:bootstrap`, `key:mosaic-renderer`). It is
@@ -147,6 +147,48 @@ inside `detail` as `callerAgentId` and is a **claim**, clearly distinct from
 the authenticated actor. Entries written before actor attribution existed
 carry the older generic actor and are not rewritten.
 `GET /api/audit/verify` → `{ ok: bool, entries, brokenAt? }`
+
+`action` restricts the chain to one action. `class` restricts it to one
+evidence class — `production`, `testing` or `unclassified` — and the filter is
+applied **before** the row limit, so a filtered list is the whole matching
+population and not a page of it. A blank `class` is **no filter**, not an
+error; an unknown class is a **400**, not a 500.
+
+`evidenceClass` is **derived at read time** from the class the operator
+declared for the credential that made the entry (see below). `credentialLabel`
+is the label that actor was resolved from, or null for an entry with no
+credential behind it.
+
+## Evidence classes (production vs testing)
+`GET /api/evidence/classes` → `{ classes: [ { subjectType, subjectId, subjectLabel, class, note, setBy, setAt } ], counts: { production, testing, unclassified, total } }`
+
+`counts` is an aggregate over the **whole chain**, not over the rows a caller
+happened to have loaded. The list endpoints carry the same `?class=` filter:
+`GET /api/agents?class=`, `GET /api/permits?class=`, `GET /api/outcomes?class=`.
+A permit and an outcome inherit the class of their **agent**.
+
+`POST /api/evidence/classes` body `{ subjectType, subjectId, class, note? }` → `201 { subjectType, subjectId, subjectLabel, class, note, previous }`
+
+- `subjectType` is `credential` or `agent`.
+- `subjectId` accepts a credential **label** or a stable id, and an agent id.
+  The server resolves it to the stable id before writing. A label held by
+  more than one live credential is **ambiguous** and is refused with
+  `409 AMBIGUOUS_SUBJECT` rather than resolved to whichever was found first.
+- `class` is `production`, `testing` or `unclassified`. `unclassified`
+  withdraws the declaration. An unknown value is a **400**, not a 500.
+- The route **requires an API key** and the change is **audited** as
+  `evidence.class`, with the verified credential that made it as the actor.
+
+`DELETE /api/evidence/classes/:subjectType/:subjectId` → `200 { …, class: 'unclassified', previous }`
+Withdraws a declaration. The withdrawal is audited too.
+
+The class is the operator's **explicit decision**. It is never inferred from a
+credential's or an agent's name: `mcp-integration` is not automatically test and
+`bootstrap` is not automatically production. Declarations are stored against
+the subject's **stable id**, so a later credential taking an old label cannot
+reclassify the old evidence. **No audit row is rewritten** — an entry's class
+is derived at read time, and entries written before attribution existed stay
+`unclassified` for ever.
 
 ## Retention metric (the licence-custody engine)
 `POST /api/retention/heartbeat` body `{ installId, userRef? }` → `{ installId, firstSeenAt, lastSeenAt, daysActive, retained: bool }`

@@ -20,11 +20,11 @@
  *    that touches pricing reads and reconciles prices; it never pays.
  *
  * The agent-facing surface is read-and-record. TEN read-only tools work
- * without a credential. EIGHT tools require an API key, because the API
+ * without a credential. NINE tools require an API key, because the API
  * authenticates the call before it will act on it: register an agent, issue
  * a permit, revoke a permit, record an attested outcome, call an AIM node
- * under a permit, set the deployment role, retire or restore an agent, and
- * produce a disclosure. They say so when the key is missing, and a stale
+ * under a permit, set the deployment role, retire or restore an agent,
+ * declare an evidence class, and produce a disclosure. They say so when the key is missing, and a stale
  * key is re-read from the key file and retried once before the call is
  * reported as failed.
  */
@@ -44,9 +44,10 @@ const API_BASE = process.env.ATTESTOR_API_BASE || 'http://127.0.0.1:8850';
 /**
  * THE KEY.
  *
- * The MCP server needs an API key for the eight tools that require one
+ * The MCP server needs an API key for the nine tools that require one
  * (the registration, permit issue/revoke, attestation, AIM call, deployment
- * declaration, disclosure and agent retirement). The key is NOT embedded in
+ * declaration, disclosure, agent retirement and evidence classification).
+ * The key is NOT embedded in
  * the Mosaic plugin
  * registration - that file is world-readable inside the app's profile and
  * gets copied around during support. Instead the key is read at startup
@@ -545,7 +546,7 @@ server.tool(
 //
 // These are the tools whose routes the API puts behind the bearer check.
 // Attestor discloses what it needs one for: it authenticates a call before
-// it will act on it, and it hands out a signature. Eight of the eighteen
+// it will act on it, and it hands out a signature. Nine of the nineteen
 // tools need a credential; the other ten are read-only and need none.
 // (attestor_agents, attestor_audit and attestor_deployment are read-only
 // and sit further down this file, next to the tools whose results they
@@ -896,24 +897,37 @@ server.tool(
 
 server.tool(
   'attestor_audit',
-  'Read-only: the recent audit-chain entries, with the action, the ACTING CREDENTIAL, the detail and the chain hash, plus the chain integrity verdict. Use this to answer "who changed this" and "has the record been altered". It changes nothing.',
+  'Read-only: the recent audit-chain entries, with the action, the ACTING CREDENTIAL, the EVIDENCE CLASS, the detail and the chain hash, plus the chain integrity verdict. Use this to answer "who changed this" and "has the record been altered". It changes nothing.',
   {
     limit: z.number().int().min(1).max(100).optional().describe('How many of the most recent entries to return (default 20, newest first).'),
     action: z.string().max(60).optional().describe('Only entries with this action, e.g. "agent.status" or "permit.issue".'),
+    class: z
+      .enum(['production', 'testing', 'unclassified'])
+      .optional()
+      .describe(
+        'Only entries whose derived evidence class is this. The class is the OPERATOR\'s explicit declaration about the credential that made the entry - it is never inferred from the credential\'s name. Omit for no filter.',
+      ),
   },
-  async ({ limit, action }) =>
+  async ({ limit, action, class: evidenceClass }) =>
     run(async () => {
       const q = new URLSearchParams({ limit: String(Math.min(100, Math.max(1, limit ?? 20))) });
       if (action) q.set('action', action);
+      if (evidenceClass) q.set('class', evidenceClass);
       const body = await api(`/api/audit?${q.toString()}`);
       const entries = (body.entries ?? []).filter((e) => !action || e.action === action);
       const verify = await api('/api/audit/verify');
       const chain = verify.ok === true || verify.valid === true
         ? `INTACT across ${verify.entries ?? entries.length} entries`
         : `BROKEN at entry ${verify.brokenAt ?? 'n/a'} (${verify.entries ?? entries.length} entries examined)`;
+      // The filter in force is stated, so a short list is never mistaken
+      // for the whole population.
+      const filterLine = evidenceClass
+        ? `Evidence class filter: ${evidenceClass} only.`
+        : 'No evidence class filter: every class is shown.';
       if (!entries.length) {
         return [
           `Audit chain: ${chain}.`,
+          filterLine,
           action ? `No entries with action "${action}".` : 'No entries yet.',
           '',
           'Read-only. Attestor never moves money.',
@@ -922,6 +936,7 @@ server.tool(
       return [
         `Audit chain: ${chain}.`,
         `Showing ${entries.length} entr${entries.length === 1 ? 'y' : 'ies'}, newest first.`,
+        filterLine,
         '',
         ...entries.map((e) => {
           const detail = e.detail && typeof e.detail === 'object' ? JSON.stringify(e.detail) : String(e.detail ?? '-');
@@ -933,12 +948,15 @@ server.tool(
           return [
             `  seq ${e.seq ?? '?'}  ${e.ts ?? '?'}  ${e.action ?? '?'}`,
             `    actor: ${e.actor ?? 'unknown'}${claim}`,
+            `    class: ${e.evidenceClass ?? 'unclassified'}`,
             `    detail: ${detail}`,
             `    hash: ${e.hash ?? 'n/a'}`,
           ].join('\n');
         }),
         '',
-        'Read-only. The actor is the verified API key that made the change. Attestor never moves money.',
+        'Read-only. The actor is the verified API key that made the change; the class is the ' +
+          'operator\'s explicit declaration about that credential, not a guess from its name. ' +
+          'Attestor never moves money.',
       ].join('\n');
     }),
 );
@@ -1086,6 +1104,64 @@ server.tool(
         'Attestor never moves money.',
       );
       return lines.filter(Boolean).join('\n');
+    }),
+);
+
+server.tool(
+  'attestor_evidence_class_set',
+  'MUTATES STATE: declares whether a credential or an agent belongs to PRODUCTION evidence or TESTING evidence, so the audit chain and the console can be read separately. ' +
+    'THE CLASS IS THE OPERATOR\'S EXPLICIT DECISION - it is never inferred from a credential\'s or an agent\'s name: ' +
+    'a credential called "mcp-integration" is NOT automatically test, and one called "bootstrap" is NOT automatically production. ' +
+    'The declaration is stored against the subject\'s STABLE id (a label can be taken again by a later credential), so reclassifying ' +
+    'one credential never silently reclassifies the old evidence of another that shared its name. ' +
+    'Class "unclassified" withdraws the declaration and returns the subject to the undecided default; the withdrawal is audited too. ' +
+    'NO HISTORY IS REWRITTEN: the class of an existing audit entry is derived at read time from the credential that made it, and entries ' +
+    'written before credential attribution existed stay unclassified for ever. ' +
+    'The change is itself audited, naming the credential that made it. Requires an API key. Attestor never moves money.',
+  {
+    subjectType: z
+      .enum(['credential', 'agent'])
+      .describe('What the declaration is about: an API credential or an agent.'),
+    subjectId: z
+      .string()
+      .min(1)
+      .max(120)
+      .describe('The subject\'s stable id, or - for a credential - its label as the operator reads it off the screen.'),
+    class: z
+      .enum(['production', 'testing', 'unclassified'])
+      .describe('The class to declare. "unclassified" withdraws an existing declaration.'),
+    note: z
+      .string()
+      .max(500)
+      .optional()
+      .describe('Why the operator declared it, in their words. Optional, but recorded on the declaration.'),
+  },
+  async ({ subjectType, subjectId, class: cls, note }) =>
+    run(async () => {
+      const res = await api('/api/evidence/classes', {
+        method: 'POST',
+        body: { subjectType, subjectId, class: cls, ...(note ? { note } : {}) },
+      });
+      const withdrawn = cls === 'unclassified';
+      const lines = [
+        withdrawn
+          ? `Declaration WITHDRAWN for ${subjectType} ${res.subjectLabel ?? subjectId}. It is unclassified again.`
+          : `${subjectType} ${res.subjectLabel ?? subjectId} is now classified ${String(res.class ?? cls).toUpperCase()}.`,
+        `  subject id : ${res.subjectId ?? subjectId}`,
+        `  class      : ${res.class ?? cls}`,
+        `  previous   : ${res.previous ?? 'none (was unclassified)'}`,
+      ];
+      if (res.note) lines.push(`  reason     : ${res.note}`);
+      lines.push(
+        '',
+        withdrawn
+          ? 'The withdrawal is on the audit chain: the fact that the operator changed their mind is itself evidence.'
+          : 'The declaration is on the audit chain, naming the credential that made it.',
+        'No historical audit entry was rewritten: an entry\'s class is derived from the credential that made it, at read time.',
+        'A permit or an outcome inherits the class of its agent.',
+        'Attestor never moves money.',
+      );
+      return lines.join('\n');
     }),
 );
 

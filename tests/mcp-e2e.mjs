@@ -177,6 +177,7 @@ async function main() {
     'attestor_deployment',
     'attestor_disclose',
     'attestor_deployment_set',
+    'attestor_evidence_class_set',
   ];
   const missing = expected.filter((n) => !names.includes(n));
   const extra = names.filter((n) => !expected.includes(n));
@@ -241,6 +242,65 @@ async function main() {
     !audit.isError && /hash: [0-9a-f]{16,}/.test(audit.text),
     audit.isError ? audit.text.slice(0, 200)
       : ((audit.text.match(/hash: \S+/) || [''])[0] || 'no hash line'));
+
+  // --- the evidence class ---------------------------------------------------
+  //
+  // The chain records WHO changed something. It does not record whether
+  // that was real operator work or test activity, so the class is an
+  // explicit DECLARATION the operator makes. These checks drive the
+  // declaration through MCP and then read the chain back through the class
+  // filter, which is the path an assistant would actually use.
+
+  console.log('\nEvidence classes:');
+  const declared = await call('attestor_evidence_class_set', {
+    subjectType: 'credential',
+    subjectId: 'bootstrap',
+    class: 'testing',
+    note: 'end-to-end MCP test harness',
+  });
+  check('attestor_evidence_class_set declares a class',
+    !declared.isError && /classified TESTING/i.test(declared.text),
+    declared.isError ? declared.text.slice(0, 200) : declared.text.split('\n')[0]);
+  check('the declaration names the subject by its stable id',
+    !declared.isError && /subject id : \S+/.test(declared.text),
+    declared.isError ? declared.text.slice(0, 200)
+      : ((declared.text.match(/subject id : \S+/) || [''])[0] || 'no id line'));
+
+  const classified = await call('attestor_audit', { limit: 20, class: 'testing' });
+  check('attestor_audit filters by evidence class',
+    !classified.isError && /Evidence class filter: testing only/.test(classified.text),
+    classified.isError ? classified.text.slice(0, 200)
+      : ((classified.text.match(/Evidence class filter: .+/) || [''])[0] || 'no filter line'));
+  check('every filtered entry carries the requested class',
+    !classified.isError && /class: testing/.test(classified.text)
+      && !/class: (production|unclassified)/.test(classified.text),
+    classified.isError ? classified.text.slice(0, 200)
+      : `${(classified.text.match(/class: \S+/g) || []).length} class lines`);
+
+  // The pre-attribution entries (the key.issue rows written by the
+  // service itself) have NO credential behind them, so they are
+  // unclassified for ever - they are never back-filled to production.
+  const unclassified = await call('attestor_audit', { limit: 20, class: 'unclassified' });
+  check('entries with no credential stay unclassified',
+    !unclassified.isError && /class: unclassified/.test(unclassified.text)
+      && !/class: (production|testing)/.test(unclassified.text),
+    unclassified.isError ? unclassified.text.slice(0, 200)
+      : `${(unclassified.text.match(/class: \S+/g) || []).length} class lines`);
+
+  const withdrawn = await call('attestor_evidence_class_set', {
+    subjectType: 'credential',
+    subjectId: 'bootstrap',
+    class: 'unclassified',
+  });
+  check('attestor_evidence_class_set withdraws a declaration',
+    !withdrawn.isError && /WITHDRAWN/.test(withdrawn.text),
+    withdrawn.isError ? withdrawn.text.slice(0, 200) : withdrawn.text.split('\n')[0]);
+
+  const chainAfter = await call('attestor_audit', { limit: 20, action: 'evidence.class' });
+  check('the class change is on the audit chain',
+    !chainAfter.isError && /evidence\.class/.test(chainAfter.text),
+    chainAfter.isError ? chainAfter.text.slice(0, 200)
+      : ((chainAfter.text.match(/actor: \S+/) || [''])[0] || 'no actor line'));
 
   // --- the enforcement path -------------------------------------------------
 

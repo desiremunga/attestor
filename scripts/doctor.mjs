@@ -124,11 +124,36 @@ if (health) {
   } catch (e) {
     warn('the audit chain attributes mutations to a credential', e.message);
   }
+
+  // EVIDENCE CLASSES: the chain must be readable apart, so the operator
+  // can tell real work from test activity.
+  //
+  // The counts are over the WHOLE chain, so they must add up to the chain
+  // length. A set of counts that does not add up means the denominator is
+  // not the population, and every share the console shows would be a share
+  // of a slice.
+  try {
+    const r = await fetch(`${API_BASE}/api/evidence/classes`, { signal: AbortSignal.timeout(8000) });
+    const v = await r.json();
+    const counts = v && v.counts ? v.counts : null;
+    if (!counts) {
+      fail('the evidence classes are readable', 'the service returned no per-class counts');
+    } else if (counts.total !== health.chain.entries) {
+      fail('the evidence classes are readable',
+        `the per-class counts total ${counts.total} but the chain holds ${health.chain.entries} entries`);
+    } else {
+      pass('the evidence classes are readable',
+        `production ${counts.production}, testing ${counts.testing}, unclassified ${counts.unclassified}, over ${counts.total} entries`);
+    }
+  } catch (e) {
+    warn('the evidence classes are readable', e.message);
+  }
 } else {
   warn('the audit chain is intact', 'the service did not answer');
   warn('the service moves no money', 'the service did not answer');
   warn('the audit chain verifies end to end', 'the service did not answer');
   warn('the audit chain attributes mutations to a credential', 'the service did not answer');
+  warn('the evidence classes are readable', 'the service did not answer');
 }
 
 // ---------------------------------------------------------------------------
@@ -141,7 +166,7 @@ const EXPECTED_TOOLS = [
   'attestor_attest_outcome', 'attestor_call_aim', 'attestor_agent_register',
   'attestor_agent_set_status',
   'attestor_agents', 'attestor_audit', 'attestor_deployment', 'attestor_disclose',
-  'attestor_deployment_set',
+  'attestor_deployment_set', 'attestor_evidence_class_set',
 ];
 
 const plugins = readJson(path.join(PROFILE, 'mcp-plugins.json'), []);

@@ -116,6 +116,50 @@ CREATE TABLE IF NOT EXISTS api_keys (
   created_at  TEXT NOT NULL
 );
 
+-- THE OPERATOR'S EVIDENCE-CLASS DECLARATION.
+--
+-- This database holds two kinds of activity that look identical on the
+-- wire: the real operator running the product, and TEST activity - probes,
+-- harnesses, verifiers - that leaves the same shape of records behind. A
+-- console that shows both without saying which is which cannot be read.
+--
+-- The class is therefore an EXPLICIT DECLARATION by the operator, stored
+-- here with the reason, the credential that made the declaration and the
+-- time it was made. It is never inferred from a credential's NAME: a label
+-- such as "mcp-integration" says nothing about whether the activity behind
+-- it was a test or real work, and guessing from the spelling puts a wrong
+-- label on evidence.
+--
+-- Two subjects can be declared:
+--   'credential' - api_keys.id, the STABLE key id;
+--   'agent'      - agents.id.
+--
+-- THE SUBJECT ID IS AN ID, NEVER A LABEL.
+--
+-- A label is a name, and a name can be taken again: a credential is
+-- revoked and a new one is issued with the same label. A declaration
+-- keyed on the label would then silently reclassify the OLD credential's
+-- evidence, because the new credential would answer to the same name. The
+-- key id is stable, so a declaration stays with the credential it was
+-- made for.
+--
+-- A record with no declaration is 'unclassified'. That is a real answer,
+-- not a zero: it means nobody has said yet what this evidence is.
+--
+-- Nothing here rewrites history. The chain's own rows are untouched; the
+-- class of an entry is DERIVED at read time from the credential that made
+-- it, and every change to a declaration is itself an audited entry.
+
+CREATE TABLE IF NOT EXISTS evidence_classes (
+  subject_type TEXT NOT NULL,         -- 'credential' | 'agent'
+  subject_id   TEXT NOT NULL,         -- api_keys.id or agents.id - NEVER a label
+  class        TEXT NOT NULL,         -- 'production' | 'testing'
+  note         TEXT,                  -- why the operator declared it
+  set_by       TEXT,                  -- the credential that made the declaration
+  set_at       TEXT NOT NULL,
+  PRIMARY KEY (subject_type, subject_id)
+);
+
 -- THE DEPLOYMENT ROLE OF THIS INSTANCE.
 --
 -- 'buyer' : this instance observes a node it calls. Its receipts are the
@@ -459,6 +503,109 @@ export function audit(action, actor, detail = {}) {
  *
  * `ok: false` with `brokenAt` is the signal that the record was tampered with.
  */
+/**
+ * The audit chain, newest first, with the evidence class of each entry.
+ *
+ * The class is DERIVED, not stored on the row: an entry is classified by
+ * the credential that made it, and that credential's class is an operator
+ * declaration held elsewhere. The chain's own rows are never touched, so
+ * the historical entries written before attribution existed keep their
+ * original generic actor and are simply 'unclassified' - they are not
+ * retro-fitted with a credential nobody can prove made them.
+ *
+ * An entry made by the SERVICE itself (actor 'attestor', with no
+ * credential behind it) is also 'unclassified'. Saying "this was the
+ * service" is not the same as saying "this was a test", and the class
+ * vocabulary must not blur that.
+ */
+/**
+ * How many chain entries fall in each evidence class.
+ *
+ * The counts are over the WHOLE chain, not over the page the caller
+ * loaded. A panel that divides the entries it happens to have loaded by
+ * the total reports a share of a slice as if it were a share of the
+ * population, so the denominator is computed here, by the service, over
+ * every entry.
+ */
+export function evidenceClassCounts() {
+  const rows = db
+    .prepare(
+      `WITH classified AS (
+         SELECT ${AUDIT_CLASS_SQL} AS evidence_class FROM audit a
+       )
+       SELECT evidence_class, COUNT(*) AS n FROM classified GROUP BY evidence_class`,
+    )
+    .all();
+  const counts = { production: 0, testing: 0, unclassified: 0 };
+  for (const row of rows) {
+    if (Object.prototype.hasOwnProperty.call(counts, row.evidence_class)) {
+      counts[row.evidence_class] = row.n;
+    }
+  }
+  counts.total = counts.production + counts.testing + counts.unclassified;
+  return counts;
+}
+
+export function listAudit({ limit = 200, action = null, evidenceClass = null } = {}) {
+  const params = [];
+  // THE CLASS FILTER IS APPLIED IN SQL, BEFORE THE LIMIT.
+  //
+  // Filtering after the limit is a quiet lie: "show me the testing
+  // entries" would return the testing entries that happen to be inside
+  // the newest 200 rows, and report a short list as though it were the
+  // whole population. The class is derived from the credential that made
+  // the entry, so it is derived in the query and the limit applies to the
+  // rows that actually match.
+  const classExpr = AUDIT_CLASS_SQL;
+  // The class filter is applied INSIDE the CTE, not in the outer query.
+  //
+  // The outer query only sees the CTE's OUTPUT columns, so a filter
+  // written there would reference `ec.class` and `a.actor`, which are not
+  // in scope - the statement fails outright. Filtering inside the CTE is
+  // also what makes the filter apply BEFORE the limit: the limit then
+  // bounds the rows that actually match, instead of the matching rows
+  // that happen to sit inside the newest page.
+  const inner = [];
+  if (action !== null && action !== undefined && action !== '') {
+    inner.push('a.action = ?');
+    params.push(action);
+  }
+  if (evidenceClass !== null && evidenceClass !== undefined && evidenceClass !== '') {
+    inner.push(`(${classExpr}) = ?`);
+    params.push(evidenceClass);
+  }
+  const where = inner.length ? `WHERE ${inner.join(' AND ')}` : '';
+  params.push(limit);
+  const rows = db
+    .prepare(
+      `WITH classified AS (
+         SELECT a.*, ${classExpr} AS evidence_class
+           FROM audit a
+         ${where}
+       )
+       SELECT * FROM classified ORDER BY seq DESC LIMIT ?`,
+    )
+    .all(...params);
+  return rows.map((row) => {
+    const actor = row.actor;
+    const label = typeof actor === 'string' && actor.startsWith('key:') ? actor.slice(4) : null;
+    return {
+      seq: row.seq,
+      ts: row.ts,
+      action: row.action,
+      actor,
+      detail: JSON.parse(row.detail || '{}'),
+      prevHash: row.prev_hash,
+      hash: row.hash,
+      evidenceClass: row.evidence_class,
+      // The credential label the class was derived from, or null when the
+      // entry carries no credential (a service-level mutation, or a
+      // legacy entry written before attribution existed).
+      credentialLabel: label,
+    };
+  });
+}
+
 export function verifyChain() {
   const rows = db.prepare('SELECT * FROM audit ORDER BY seq ASC').all();
   let prevHash = 'genesis';
@@ -609,6 +756,7 @@ export function getAgent(id) {
     publicKey: row.public_key,
     status: row.status,
     createdAt: row.created_at,
+    evidenceClass: evidenceClassForSubject('agent', row.id) ?? 'unclassified',
   };
 }
 
@@ -647,10 +795,24 @@ export function setAgentStatus(id, status) {
   return getAgent(id);
 }
 
-export function listAgents() {
+export function listAgents({ evidenceClass = null } = {}) {
+  const params = [];
+  const clauses = [];
+  // The class filter applies BEFORE the limit, so it bounds the rows that
+  // actually match instead of the matching rows that happen to sit inside
+  // the newest page.
+  if (evidenceClass !== null && evidenceClass !== undefined && evidenceClass !== '') {
+    clauses.push(`COALESCE((
+      SELECT ec.class FROM evidence_classes ec
+       WHERE ec.subject_type = 'agent' AND ec.subject_id = a.id
+    ), 'unclassified') = ?`);
+    params.push(evidenceClass);
+  }
+  const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+  params.push(200);
   return db
-    .prepare('SELECT * FROM agents ORDER BY created_at DESC')
-    .all()
+    .prepare(`SELECT a.* FROM agents a ${where} ORDER BY a.created_at DESC LIMIT ?`)
+    .all(...params)
     .map((row) => ({
       id: row.id,
       name: row.name,
@@ -658,12 +820,30 @@ export function listAgents() {
       publicKey: row.public_key,
       status: row.status,
       createdAt: row.created_at,
+      // The class of the agent is what classifies the evidence it holds:
+      // its permits and outcomes carry the same class, so a console can
+      // separate a test agent's records from a real operator's records
+      // without the operator having to classify each record.
+      evidenceClass: evidenceClassForSubject('agent', row.id) ?? 'unclassified',
     }));
 }
 
 // ---------------------------------------------------------------------------
 // Permits
 // ---------------------------------------------------------------------------
+
+/**
+ * The class of the agent a record belongs to.
+ *
+ * A permit and an outcome are evidence ABOUT an agent's authority, so they
+ * carry that agent's class. This is what lets a console separate a test
+ * agent's records from a real operator's records by filtering on one field
+ * instead of by guessing who created them.
+ */
+function agentEvidenceClass(agentId) {
+  if (!agentId) return 'unclassified';
+  return evidenceClassForSubject('agent', agentId) ?? 'unclassified';
+}
 
 function rowToPermit(row) {
   if (!row) return null;
@@ -682,6 +862,7 @@ function rowToPermit(row) {
     permitHash: row.permit_hash,
     issuedAt: row.issued_at,
     revokedAt: row.revoked_at,
+    evidenceClass: agentEvidenceClass(row.agent_id),
   };
 }
 
@@ -756,7 +937,7 @@ export function getPermit(id) {
   return rowToPermit(db.prepare('SELECT * FROM permits WHERE id = ?').get(id));
 }
 
-export function listPermits({ agentId = null, status = null, limit = 200 } = {}) {
+export function listPermits({ agentId = null, status = null, evidenceClass = null, limit = 200 } = {}) {
   const clauses = [];
   const params = [];
   // AN EMPTY FILTER IS A FILTER.
@@ -764,12 +945,21 @@ export function listPermits({ agentId = null, status = null, limit = 200 } = {})
   // `if (agentId)` treated an empty string as "no filter at all", so a
   // caller who asked for agent '' got EVERY permit. The presence check is
   // now explicit, so an empty value filters for the empty value.
-  if (agentId !== null && agentId !== undefined) { clauses.push('agent_id = ?'); params.push(agentId); }
-  if (status !== null && status !== undefined) { clauses.push('status = ?'); params.push(status); }
+  if (agentId !== null && agentId !== undefined) { clauses.push('p.agent_id = ?'); params.push(agentId); }
+  if (status !== null && status !== undefined) { clauses.push('p.status = ?'); params.push(status); }
+  // A permit inherits its AGENT's class, so the filter reads the agent's
+  // declaration - applied in SQL, BEFORE the limit.
+  if (evidenceClass !== null && evidenceClass !== undefined && evidenceClass !== '') {
+    clauses.push(`COALESCE((
+      SELECT ec.class FROM evidence_classes ec
+       WHERE ec.subject_type = 'agent' AND ec.subject_id = p.agent_id
+    ), 'unclassified') = ?`);
+    params.push(evidenceClass);
+  }
   const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
   params.push(limit);
   return db
-    .prepare(`SELECT * FROM permits ${where} ORDER BY issued_at DESC LIMIT ?`)
+    .prepare(`SELECT p.* FROM permits p ${where} ORDER BY p.issued_at DESC LIMIT ?`)
     .all(...params)
     .map(rowToPermit);
 }
@@ -974,6 +1164,7 @@ function rowToOutcome(row) {
     paymentRequired: !!row.payment_required,
     createdAt: row.created_at,
     chainHash: row.chain_hash,
+    evidenceClass: agentEvidenceClass(row.agent_id),
   };
   // THE API OWNS THE PRICE VERDICT.
   //
@@ -1203,16 +1394,25 @@ export function getOutcome(id) {
   return rowToOutcome(db.prepare('SELECT * FROM outcomes WHERE id = ?').get(id));
 }
 
-export function listOutcomes({ agentId = null, permitId = null, nodeLicence = null, limit = 200 } = {}) {
+export function listOutcomes({ agentId = null, permitId = null, nodeLicence = null, evidenceClass = null, limit = 200 } = {}) {
   const clauses = [];
   const params = [];
-  if (agentId !== null && agentId !== undefined) { clauses.push('agent_id = ?'); params.push(agentId); }
-  if (permitId !== null && permitId !== undefined) { clauses.push('permit_id = ?'); params.push(permitId); }
-  if (nodeLicence !== null && nodeLicence !== undefined) { clauses.push('node_licence = ?'); params.push(nodeLicence); }
+  if (agentId !== null && agentId !== undefined) { clauses.push('o.agent_id = ?'); params.push(agentId); }
+  if (permitId !== null && permitId !== undefined) { clauses.push('o.permit_id = ?'); params.push(permitId); }
+  if (nodeLicence !== null && nodeLicence !== undefined) { clauses.push('o.node_licence = ?'); params.push(nodeLicence); }
+  // An outcome inherits its AGENT's class - filtered in SQL, BEFORE the
+  // limit.
+  if (evidenceClass !== null && evidenceClass !== undefined && evidenceClass !== '') {
+    clauses.push(`COALESCE((
+      SELECT ec.class FROM evidence_classes ec
+       WHERE ec.subject_type = 'agent' AND ec.subject_id = o.agent_id
+    ), 'unclassified') = ?`);
+    params.push(evidenceClass);
+  }
   const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
   params.push(limit);
   return db
-    .prepare(`SELECT * FROM outcomes ${where} ORDER BY created_at DESC LIMIT ?`)
+    .prepare(`SELECT o.* FROM outcomes o ${where} ORDER BY o.created_at DESC LIMIT ?`)
     .all(...params)
     .map(rowToOutcome);
 }
@@ -1540,7 +1740,301 @@ export function listApiKeys() {
       revoked: !!row.revoked_at,
       revokedAt: row.revoked_at,
       createdAt: row.created_at,
+      // The class is attached to THIS key - to its id, not to its label.
+      evidenceClass: evidenceClassForSubject('credential', row.id) ?? 'unclassified',
     }));
+}
+
+/**
+ * The key that was ACTIVE under a label at a point in time.
+ *
+ * The audit chain records the actor as "key:<label>", so the label is all
+ * the chain carries. But a label can be TAKEN AGAIN: a credential is
+ * revoked and a new one is issued with the same name. Resolving the label
+ * to whichever key happens to hold it NOW would hand the old credential's
+ * evidence to the new credential's class - the exact silent
+ * reclassification the id-keyed storage exists to prevent.
+ *
+ * So the label is resolved through a TIME WINDOW: the key that was alive
+ * when the entry was written. `created_at` is when it was issued and
+ * `revoked_at` is when it died, so an entry falls inside the window of
+ * exactly the key that was serving that label at the time.
+ *
+ * If the window matches nothing - a label that no key ever held - the
+ * answer is null, and the entry stays unclassified rather than being
+ * attached to some other credential.
+ */
+function keyIdForActorAt(actor, ts) {
+  if (typeof actor !== 'string' || !actor.startsWith('key:')) return null;
+  const label = actor.slice(4);
+  if (!label) return null;
+  const row = db
+    .prepare(
+      `SELECT id FROM api_keys
+        WHERE label = ?
+          AND created_at <= ?
+          AND (revoked_at IS NULL OR revoked_at >= ?)
+        ORDER BY created_at DESC LIMIT 1`,
+    )
+    .get(label, ts, ts);
+  return row ? row.id : null;
+}
+
+// ---------------------------------------------------------------------------
+// Evidence classes
+//
+// TWO KINDS OF ACTIVITY LOOK IDENTICAL ON THE WIRE.
+//
+// The real operator running the product, and TEST activity - probes,
+// harnesses, verifiers - leave the same shape of records behind. A console
+// that shows both without saying which is which cannot be read, so the
+// class is an explicit DECLARATION rather than something inferred.
+//
+// IT IS NEVER INFERRED FROM A LABEL.
+//
+// "mcp-integration" does not mean "test" and "bootstrap" does not mean
+// "production". A label says which CONSUMER the credential is for, not
+// what the operator was doing with it. An operator may well drive a
+// production workflow through the MCP integration, and a test harness may
+// well hold the bootstrap key. So the class is set, by a person, and it is
+// stored with the reason.
+//
+// HISTORY IS NOT REWRITTEN.
+//
+// The chain's own rows are untouched. The class of an entry is DERIVED at
+// read time from the credential that made it, and every change to a
+// declaration is itself an audited entry - so the classification is
+// auditable evidence, not an annotation that quietly edits the past.
+// ---------------------------------------------------------------------------
+
+/**
+ * The class vocabulary. Closed on purpose: an unrecognised class is a
+ * client error, not a new category.
+ */
+export const EVIDENCE_CLASSES = ['production', 'testing'];
+export const EVIDENCE_SUBJECT_TYPES = ['credential', 'agent'];
+
+/**
+ * The class of the credential named by an audit actor.
+ *
+ * The actor string is "key:<label>" for an authenticated request and the
+ * bare word "attestor" for a service-level mutation with no credential
+ * behind it. A legacy entry written before attribution existed carries the
+ * bare word and therefore has no credential to classify - it stays
+ * 'unclassified' rather than being guessed at.
+ *
+ * The label is resolved through the TIME WINDOW (see keyIdForActorAt), so
+ * an entry is classified by the credential that was actually serving that
+ * label when the entry was written.
+ */
+export function evidenceClassForActor(actor, ts = null) {
+  const id = keyIdForActorAt(actor, ts ?? new Date().toISOString());
+  if (!id) return null;
+  return evidenceClassForSubject('credential', id);
+}
+
+/**
+ * The class of an audit entry, derived in SQL.
+ *
+ * The filter has to be applied BEFORE the limit, so the class cannot be
+ * computed in JavaScript after the rows have been fetched. This is the same
+ * rule keyIdForActorAt applies, expressed as a query: the credential that
+ * held the label when the entry was written is the one whose declaration
+ * classifies it.
+ */
+const AUDIT_CLASS_SQL = `CASE WHEN substr(a.actor, 1, 4) = 'key:'
+  THEN COALESCE((
+    SELECT ec.class
+      FROM evidence_classes ec
+      JOIN api_keys k ON k.id = ec.subject_id
+     WHERE ec.subject_type = 'credential'
+       AND k.label = substr(a.actor, 5)
+       AND k.created_at <= a.ts
+       AND (k.revoked_at IS NULL OR k.revoked_at >= a.ts)
+     ORDER BY k.created_at DESC
+     LIMIT 1
+  ), 'unclassified')
+  ELSE 'unclassified' END`;
+
+/**
+ * The class of a subject.
+ *
+ * A credential subject id is an api_keys.id and an agent subject id is an
+ * agents.id. Neither is a label: a label can be taken again, and a
+ * declaration keyed on one would silently reclassify the old credential's
+ * evidence when a new credential takes the name.
+ */
+export function evidenceClassForSubject(subjectType, subjectId) {
+  if (!EVIDENCE_SUBJECT_TYPES.includes(subjectType) || !subjectId) return null;
+  const row = db
+    .prepare('SELECT class FROM evidence_classes WHERE subject_type = ? AND subject_id = ?')
+    .get(subjectType, subjectId);
+  return row ? row.class : null;
+}
+
+/**
+ * Resolve what an operator MEANT by a credential reference.
+ *
+ * The operator and the MCP consumer both know a credential by its LABEL -
+ * "mcp-integration" is something you can read on a screen - but the
+ * declaration is stored against the key's stable id. So a reference is
+ * resolved here:
+ *
+ *   1. if it IS a key id, that is the answer;
+ *   2. otherwise it is a label, and it must match exactly ONE live
+ *      credential. Two live credentials sharing a label is AMBIGUOUS and
+ *      is refused rather than guessed at - picking one would attach the
+ *      declaration to a credential the operator may not have meant.
+ *
+ * The error carries the word AMBIGUOUS so the caller can say so.
+ */
+export function resolveCredentialSubjectId(reference) {
+  if (typeof reference !== 'string' || reference.trim().length === 0) return null;
+  const value = reference.trim();
+  const byId = db.prepare('SELECT id FROM api_keys WHERE id = ?').get(value);
+  if (byId) return byId.id;
+  const byLabel = db
+    .prepare('SELECT id FROM api_keys WHERE label = ? AND revoked_at IS NULL ORDER BY created_at DESC')
+    .all(value);
+  if (byLabel.length === 1) return byLabel[0].id;
+  if (byLabel.length > 1) {
+    const err = new Error(
+      `The label "${value}" is used by ${byLabel.length} live credentials. Use the credential id.`,
+    );
+    err.code = 'AMBIGUOUS_SUBJECT';
+    throw err;
+  }
+  return null;
+}
+
+/**
+ * The display name of a subject, resolved from its id.
+ */
+export function subjectLabelFor(subjectType, subjectId) {
+  if (subjectType === 'credential') {
+    const row = db.prepare('SELECT label FROM api_keys WHERE id = ?').get(subjectId);
+    return row ? row.label : null;
+  }
+  const row = db.prepare('SELECT name FROM agents WHERE id = ?').get(subjectId);
+  return row ? row.name : null;
+}
+
+/**
+ * Every declaration currently on record.
+ */
+export function listEvidenceClasses() {
+  return db
+    .prepare(
+      `SELECT ec.subject_type, ec.subject_id, ec.class, ec.note, ec.set_by, ec.set_at,
+              k.label AS credential_label, a.name AS agent_name
+         FROM evidence_classes ec
+         LEFT JOIN api_keys k
+                ON ec.subject_type = 'credential' AND k.id = ec.subject_id
+         LEFT JOIN agents a
+                ON ec.subject_type = 'agent' AND a.id = ec.subject_id
+        ORDER BY ec.subject_type, ec.subject_id`,
+    )
+    .all()
+    .map((row) => ({
+      subjectType: row.subject_type,
+      subjectId: row.subject_id,
+      // The NAME the operator recognises, resolved from the id the
+      // declaration is keyed on. A credential is identified by its label
+      // for display and by its id for storage - the label alone is not
+      // unique and can be taken again.
+      subjectLabel:
+        row.subject_type === 'credential' ? (row.credential_label ?? null) : (row.agent_name ?? null),
+      class: row.class,
+      note: row.note ?? null,
+      setBy: row.set_by ?? null,
+      setAt: row.set_at,
+    }));
+}
+
+/**
+ * Declare the class of a subject.
+ *
+ * Setting 'unclassified' REMOVES the declaration: it returns the subject
+ * to the default, which is what an operator means by "class this as
+ * unclassified" - I do not know, or I have changed my mind. The removal is
+ * audited too, so the fact that a declaration was withdrawn is on record
+ * rather than the row simply vanishing.
+ */
+export function setEvidenceClass({ subjectType, subjectId, class: cls, note = null }) {
+  if (!EVIDENCE_SUBJECT_TYPES.includes(subjectType)) {
+    throw new Error(`subjectType must be one of: ${EVIDENCE_SUBJECT_TYPES.join(', ')}.`);
+  }
+  if (!EVIDENCE_CLASSES.includes(cls) && cls !== 'unclassified') {
+    throw new Error(`class must be one of: ${EVIDENCE_CLASSES.join(', ')}, or unclassified.`);
+  }
+  if (typeof subjectId !== 'string' || subjectId.trim().length === 0) {
+    throw new Error('subjectId is required.');
+  }
+  const id = subjectId.trim();
+  // THE SUBJECT MUST EXIST.
+  //
+  // The API checks this too, but the storage function owns the record, so
+  // it checks for itself: a declaration about a subject that does not
+  // exist is a statement about nothing, and it would sit in the listing
+  // looking like a real classification.
+  if (subjectType === 'agent' && !getAgent(id)) {
+    throw new Error(`No agent "${id}".`);
+  }
+  if (subjectType === 'credential' && !db.prepare('SELECT id FROM api_keys WHERE id = ?').get(id)) {
+    throw new Error(`No credential "${id}".`);
+  }
+  const previous = evidenceClassForSubject(subjectType, id);
+  if (cls === 'unclassified') {
+    db.prepare('DELETE FROM evidence_classes WHERE subject_type = ? AND subject_id = ?').run(subjectType, id);
+  } else {
+    db.prepare(
+      `INSERT INTO evidence_classes (subject_type, subject_id, class, note, set_by, set_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(subject_type, subject_id)
+         DO UPDATE SET class = excluded.class,
+                       note   = excluded.note,
+                       set_by = excluded.set_by,
+                       set_at = excluded.set_at`,
+    ).run(subjectType, id, cls, note, currentActor() ?? 'attestor', nowIso());
+  }
+  // The audit entry names the subject by its id AND by the name the
+  // operator used, so a reader can tell which credential was classified
+  // without having to look the id up.
+  // The actor is the VERIFIED CREDENTIAL that made the declaration, taken
+  // from the request context. The storage function enforces this itself
+  // rather than relying on the route having set the context: a class
+  // change made outside a request (the service starting, say) has no
+  // credential behind it and is recorded as the service itself.
+  audit('evidence.class', currentActor() ?? 'attestor', {
+    subjectType,
+    subjectId: id,
+    subjectLabel: subjectLabelFor(subjectType, id),
+    class: cls,
+    previous: previous ?? null,
+    note: note ?? null,
+  });
+  return {
+    subjectType,
+    subjectId: id,
+    // The NAME the operator recognises, alongside the id the declaration is
+    // keyed on. A caller reading the response should not have to look the
+    // id up to know which credential or agent was classified.
+    subjectLabel: subjectLabelFor(subjectType, id),
+    class: cls,
+    note: note ?? null,
+    previous: previous ?? null,
+  };
+}
+
+/**
+ * The actor making the current request, or null outside one.
+ *
+ * Used to record WHO declared a class, so the declaration carries the same
+ * attribution as the rest of the chain.
+ */
+export function currentActor() {
+  const ctx = actorContext.getStore();
+  return ctx?.actor ?? null;
 }
 
 // ---------------------------------------------------------------------------

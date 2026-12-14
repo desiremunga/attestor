@@ -10,7 +10,7 @@
  * NO CREDENTIAL IN THE REGISTRATION
  *   The registration carries an absolute Node interpreter, an absolute script
  *   path and the loopback API base URL - nothing secret. The API key the MCP
- *   server needs for the eight tools that require one lives in
+ *   server needs for the nine tools that require one lives in
  *   data/mcp-key.json, inside the project directory and NOT inside the app
  *   profile, so it is never copied along with the Mosaic configuration.
  *
@@ -274,20 +274,27 @@ export function register() {
       'prove what an agent did; price reconciliation against a node licence\'s declared price_per_outcome; a ' +
       'hash-linked audit chain that makes the whole history tamper-evident; a proof-of-n^2-work EVIDENCE PACK for a ' +
       'node operator; and the licence-custody retention metric (retained humans x 1024 licences). ' +
-      'EIGHTEEN tools in total: ten that read and eight that require a key. ' +
+      'NINETEEN tools in total: ten that read and nine that require a key. ' +
       'READ TOOLS (no API key needed): attestor_status, attestor_agents, attestor_permit_check, ' +
       'attestor_verify_attestation, attestor_receipts, attestor_price_check, attestor_proof_of_work, ' +
       'attestor_retained_users, attestor_audit, attestor_deployment. ' +
       'WRITE TOOLS (require an API key): attestor_agent_register, attestor_agent_set_status, ' +
       'attestor_permit_issue, attestor_permit_revoke, attestor_attest_outcome, attestor_call_aim, ' +
-      'attestor_deployment_set, attestor_disclose. ' +
-      'That is EIGHT tools that require a key: the disclosure tool needs one as well, because the API ' +
+      'attestor_deployment_set, attestor_evidence_class_set, attestor_disclose. ' +
+      'That is NINE tools that require a key: the disclosure tool needs one as well, because the API ' +
       'authenticates every call that hands out a signature. ' +
       'RETIRING AN AGENT: attestor_agent_set_status suspends or restores an agent. An agent that holds ' +
       'evidence can never be deleted - the evidence is never deleted - so suspension is how it is put down: ' +
       'its permits and outcomes are kept, but it authorises nothing and is issued no new permits. ' +
       'AUDIT: attestor_audit reads the hash-linked audit chain and shows the ACTING CREDENTIAL behind each ' +
       'entry, so "who changed this" is answerable from the record itself rather than inferred. ' +
+      'EVIDENCE CLASSES: attestor_audit takes an optional class filter (production, testing, unclassified) so ' +
+      'real operator work can be read apart from test activity, and attestor_evidence_class_set DECLARES that ' +
+      'class for a credential or an agent. The class is the operator\'s explicit decision and is NEVER inferred ' +
+      'from a credential\'s name - "mcp-integration" is not automatically test and "bootstrap" is not ' +
+      'automatically production. It is stored against a stable id, so a later credential taking an old label does ' +
+      'not reclassify the old evidence. NO HISTORY IS REWRITTEN: an entry\'s class is derived at read time from ' +
+      'the credential that made it, and entries written before attribution existed stay unclassified for ever. ' +
       'DEPLOYMENT: attestor_deployment reports which side this instance is on - "buyer" (it observes a node, so ' +
       'its receipts are the buyer\'s evidence) or "node" (it IS the operator\'s own witness, so its receipts are the ' +
       'node\'s evidence). attestor_deployment_set DECLARES that role. The role is signed into every receipt, so a ' +

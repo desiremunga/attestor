@@ -54,10 +54,24 @@
     health: null,
     key: '',
     agents: [],
+    // The UNFILTERED agent list. The agents TABLE shows the filtered list
+    // (state.agents), but the permit-issue dropdown and the agent-name
+    // lookup need EVERY agent - a permit can only be issued to an agent
+    // that the filter happens to hide, and a filtered-out agent still has
+    // to be named in a permit or outcome row.
+    agentsAll: [],
     permits: [],
     outcomes: [],
     declarations: [],
     auditEntries: [],
+    // The evidence class filter in force. Blank means NO filter: the
+    // parameter is omitted entirely rather than sent empty.
+    evidenceClass: '',
+    // The class declarations on record, and the service's WHOLE-CHAIN
+    // counts for them. The counts are the service's, never derived from
+    // the loaded page.
+    evidenceClasses: [],
+    evidenceCounts: null,
     chain: null,
     verifications: {},
     selectedPermit: null,
@@ -67,7 +81,7 @@
     prover: null,
     proverFailed: false,
     service: { reachable: false, refused: null, offline: false, label: 'checking…' },
-    loaded: { permits: false, outcomes: false, agents: false, prices: false, audit: false, deployment: false }
+    loaded: { permits: false, outcomes: false, agents: false, prices: false, audit: false, deployment: false, evidence: false }
   };
 
   /*
@@ -139,6 +153,49 @@
     if (value === null || value === undefined || value === '') return PALETTE.slate;
     var key = String(value).toLowerCase();
     return STATE_COLORS[key] || PALETTE.slate;
+  }
+
+  /*
+   * THE CLASS VOCABULARY IS SEPARATE FROM THE STATE VOCABULARY.
+   *
+   * The five state colours are RESERVED: green is good, blue is
+   * informational, amber is attention, red is failed, slate is no data.
+   * An evidence class says WHO an artefact belongs to, not whether it is
+   * any good - so it gets its OWN three colours and never borrows the
+   * state hues. Reusing green for "production" would say "good" about a
+   * class that is only a policy label.
+   *
+   * unclassified is slate on purpose: slate already means "no data", and
+   * a subject with no class declared really does have no class. The
+   * absence of a declaration is not production.
+   */
+  var CLASS_COLORS = {
+    production: '#818cf8',
+    testing: '#22d3ee',
+    unclassified: '#7d8a9a'
+  };
+
+  var CLASS_NAMES = ['production', 'testing', 'unclassified'];
+
+  /**
+   * A class, as a small text chip.
+   *
+   * The value is operator-controlled (a class can be set by an operator
+   * through the API), so it is escaped at CONSTRUCTION. The colour comes
+   * from the fixed CLASS_COLORS table, never from the value itself, so a
+   * value that is not a known class can never inject a colour either.
+   *
+   * An absent or unknown class renders as 'unclassified' in slate:
+   * absence is not production.
+   */
+  function classBadge(value) {
+    var name = value === null || value === undefined ? '' : String(value).toLowerCase();
+    // hasOwnProperty, not a plain lookup: a class named "constructor" or
+    // "toString" would otherwise resolve to an inherited property and
+    // put a function's source into the style attribute.
+    if (!name || !Object.prototype.hasOwnProperty.call(CLASS_COLORS, name)) name = 'unclassified';
+    return '<span class="class-badge" style="--tone:' + esc(CLASS_COLORS[name]) + '">' +
+      esc(name) + '</span>';
   }
 
   /**
@@ -262,11 +319,46 @@
     return s.length > 14 ? s.slice(0, 8) + '…' + s.slice(-4) : s;
   }
 
+  /**
+   * The name of an agent.
+   *
+   * The lookup runs over the UNFILTERED agent list first. A permit or an
+   * outcome row can name an agent that the class filter has hidden from
+   * the agents table, and a row that showed a bare id because the agent
+   * was filtered out would be wrong - the agent still exists.
+   */
   function agentName(id) {
-    for (var i = 0; i < state.agents.length; i++) {
+    var i;
+    for (i = 0; i < state.agentsAll.length; i++) {
+      if (state.agentsAll[i].id === id) return state.agentsAll[i].name || id;
+    }
+    for (i = 0; i < state.agents.length; i++) {
       if (state.agents[i].id === id) return state.agents[i].name || id;
     }
     return id || '-';
+  }
+
+  /**
+   * The class query string for the list routes.
+   *
+   * A blank filter means NO filter, and NO filter means the parameter is
+   * omitted entirely rather than sent as ?class= - an empty parameter is
+   * not the same thing as an absent one at the API.
+   */
+  function classQuery() {
+    if (!state.evidenceClass) return '';
+    return '?class=' + encodeURIComponent(state.evidenceClass);
+  }
+
+  /**
+   * The sentence that states which population is on screen.
+   *
+   * A filtered list must never be presented as if it were the whole
+   * population, so every affected panel says which filter is in force.
+   */
+  function classFilterNote() {
+    if (!state.evidenceClass) return 'No class filter - every class is shown.';
+    return 'Showing ' + state.evidenceClass + ' evidence only.';
   }
 
   // --- API ------------------------------------------------------------------
@@ -527,6 +619,12 @@
     var chainEntries = state.chain && state.chain.entries !== undefined ? state.chain.entries : null;
 
     var chips = [];
+    // The health counts are the WHOLE population, so they are never
+    // labelled as the loaded list. The chips that ARE derived from the
+    // loaded lists carry the filter note when one is in force - a chip
+    // labelled "permits (loaded)" would otherwise read as the whole
+    // population when it is a filtered slice.
+    var loadedNote = state.evidenceClass ? ' (' + state.evidenceClass + ' only)' : '';
     if (counts) {
       chips.push({ label: 'permits', value: counts.permits, color: PALETTE.info });
       chips.push({ label: 'active permits', value: counts.activePermits, color: PALETTE.info });
@@ -535,15 +633,15 @@
     } else {
       // No health payload yet - the loaded lists are all there is, and they
       // are labelled as such.
-      chips.push({ label: 'permits (loaded)', value: permits, color: PALETTE.info });
-      chips.push({ label: 'outcomes (loaded)', value: state.outcomes.length, color: PALETTE.info });
+      chips.push({ label: 'permits (loaded)' + loadedNote, value: permits, color: PALETTE.info });
+      chips.push({ label: 'outcomes (loaded)' + loadedNote, value: state.outcomes.length, color: PALETTE.info });
       chips.push({ label: 'price declarations (loaded)', value: state.declarations.length, color: PALETTE.warn });
     }
     // The service's own activePermits count is the stored status column, which
     // does not fall as a permit expires. The expiry-evaluated count is shown
     // beside it, labelled 'loaded', so the two are never confused.
-    chips.push({ label: 'active now (loaded)', value: active, color: PALETTE.ok });
-    chips.push({ label: 'verified (loaded)', value: verified, color: PALETTE.ok });
+    chips.push({ label: 'active now (loaded)' + loadedNote, value: active, color: PALETTE.ok });
+    chips.push({ label: 'verified (loaded)' + loadedNote, value: verified, color: PALETTE.ok });
     if (chainEntries !== null) {
       chips.push({ label: 'chain entries', value: chainEntries, color: state.chain.ok ? PALETTE.ok : PALETTE.bad });
     }
@@ -566,7 +664,27 @@
     $('colour-key').innerHTML = '<span class="key-title">Colour key</span>' + rows.map(function (r) {
       return '<span class="key-row"><span class="swatch" style="background:' + esc(r[0]) + '"></span>' +
         '<span class="key-name">' + esc(r[1]) + '</span><span class="key-what">' + esc(r[2]) + '</span></span>';
-    }).join('');
+    }).join('') + '<span class="key-title key-title-second">Class key</span>' + classKeyRows().join('');
+  }
+
+  /**
+   * The CLASS key.
+   *
+   * The class vocabulary is a SECOND, separate set of colours, and it is
+   * stated in the same place as the state colours so nobody has to guess
+   * what an indigo chip means. These hues deliberately do not overlap the
+   * five state meanings.
+   */
+  function classKeyRows() {
+    var meanings = {
+      production: 'production evidence: declared by an operator as live',
+      testing: 'testing evidence: declared by an operator as a test artefact',
+      unclassified: 'unclassified: no class declared - absence, not production'
+    };
+    return CLASS_NAMES.map(function (name) {
+      return '<span class="key-row"><span class="swatch" style="background:' + esc(CLASS_COLORS[name]) + '"></span>' +
+        '<span class="key-name">' + esc(name) + '</span><span class="key-what">' + esc(meanings[name]) + '</span></span>';
+    });
   }
 
   // --- chart primitives -----------------------------------------------------
@@ -669,8 +787,9 @@
     }).join(', ');
 
     $('permits-kpis').innerHTML = [
-      kpi('Permits', num(permits.length), 'loaded (the service holds ' +
-        num(state.health && state.health.counts ? state.health.counts.permits : permits.length) + ')', PALETTE.info),
+      kpi('Permits', num(permits.length), 'loaded' + (state.evidenceClass
+        ? ' (' + state.evidenceClass + ' only)' : '') + ' - the service holds ' +
+        num(state.health && state.health.counts ? state.health.counts.permits : permits.length), PALETTE.info),
       kpi('Active', num(active.length), 'of ' + permits.length + ' loaded permits, expired excluded', PALETTE.ok),
       kpi('Revoked', num(revoked.length), 'of ' + permits.length + ' loaded permits', revoked.length ? PALETTE.bad : PALETTE.slate),
       kpi('Expired', num(expired.length), 'of ' + permits.length + ' loaded permits, expiry passed', expired.length ? PALETTE.bad : PALETTE.slate),
@@ -680,6 +799,11 @@
     ].join('');
 
     $('permits-empty').hidden = permits.length > 0;
+    // An empty table under a filter is not an empty population - the
+    // empty state says which filter produced it.
+    $('permits-empty').textContent = state.evidenceClass
+      ? 'No ' + state.evidenceClass + ' permits. Other classes exist - the filter is showing one class only.'
+      : 'No permits issued yet.';
     $('permit-rows').innerHTML = permits.map(function (p) {
       var scope = Array.isArray(p.scope) ? p.scope.join(', ') : (p.scope || '-');
       var cap = Number(p.spendCap) > 0 ? money(p.spendCap, p.currency) : 'unlimited';
@@ -693,13 +817,14 @@
         '<td>' + esc(shortTime(p.expiryAt)) + '</td>' +
         '<td>' + esc(cap) + '</td>' +
         '<td>' + pill(status) + '</td>' +
+        '<td>' + classBadge(p.evidenceClass) + '</td>' +
         '</tr>';
     }).join('');
 
-    $('permits-denominator').textContent = permits.length
+    $('permits-denominator').textContent = classFilterNote() + ' ' + (permits.length
       ? 'Live permits loaded: ' + permits.length + ' issued, ' + active.length + ' active, ' +
         revoked.length + ' revoked, ' + expired.length + ' expired.'
-      : 'Live permits held by agents.';
+      : 'Live permits held by agents.');
 
     // The select drives revoke and the authority check.
     var select = $('permit-select');
@@ -1028,27 +1153,66 @@
   }
 
   function loadPermits() {
-    return load('/api/permits', 'permits', function (payload) {
+    return load('/api/permits' + classQuery(), 'permits', function (payload) {
       state.permits = (payload && payload.permits) || [];
       state.loaded.permits = true;
       renderPermits();
     }, 'permits-notice');
   }
 
+  /**
+   * The agents list is fetched TWICE.
+   *
+   * Once UNFILTERED, into state.agentsAll: that copy populates the
+   * permit-issue dropdown and resolves the agent names in the permit and
+   * outcome rows. Filtering the dropdown would make it impossible to
+   * issue a permit to an agent that the current filter hides - and
+   * hiding an agent's name in a row that names it would be wrong.
+   *
+   * Once WITH the class filter, into state.agents: that copy is what the
+   * agents TABLE shows.
+   */
   function loadAgents() {
-    return load('/api/agents', 'agents', function (payload) {
+    // The agents list is read TWICE, always: once unfiltered into
+    // state.agentsAll, and once with the class filter into
+    // state.agents. With no filter in force the two requests are the
+    // same URL, but they are still made separately so the two copies are
+    // always filled from their own read.
+    var all = load('/api/agents', 'agents', function (payload) {
+      state.agentsAll = (payload && payload.agents) || [];
+      state.loaded.agents = true;
+      renderAgentOptions();
+      renderAgents();
+    }, 'agents-notice');
+    var filtered = load('/api/agents' + classQuery(), 'agents', function (payload) {
       state.agents = (payload && payload.agents) || [];
       state.loaded.agents = true;
       renderAgents();
-      var select = $('permit-agent');
-      var previous = select.value;
-      select.innerHTML = state.agents.length
-        ? state.agents.map(function (a) {
-          return '<option value="' + esc(a.id) + '">' + esc(a.name || a.id) + ' (' + esc(a.kind || 'agent') + ')</option>';
-        }).join('')
-        : '<option value="">no agents registered</option>';
-      if (previous) select.value = previous;
     }, 'agents-notice');
+    return Promise.all([all, filtered]);
+  }
+
+  /**
+   * The permit-issue dropdown offers EVERY registered agent.
+   *
+   * It is populated from the UNFILTERED list on purpose: a permit can
+   * only be issued to an agent that exists, and the class filter is a
+   * VIEW filter, not a restriction on what may be authorised.
+   */
+  function renderAgentOptions() {
+    var select = $('permit-agent');
+    if (!select) return;
+    var previous = select.value;
+    // The unfiltered list is the source. If that read failed, the
+    // filtered list is the best copy on hand - an empty dropdown would
+    // say "no agents registered" when agents do exist.
+    var options = state.agentsAll.length ? state.agentsAll : state.agents;
+    select.innerHTML = options.length
+      ? options.map(function (a) {
+        return '<option value="' + esc(a.id) + '">' + esc(a.name || a.id) + ' (' + esc(a.kind || 'agent') + ')</option>';
+      }).join('')
+      : '<option value="">no agents registered</option>';
+    if (previous) select.value = previous;
   }
 
   function renderAgents() {
@@ -1058,7 +1222,9 @@
     var signing = state.agents.filter(function (a) { return !!a.publicKey; });
 
     $('agents-kpis').innerHTML = [
-      kpi('Registered', num(state.agents.length), 'agents that can hold permits', PALETTE.info),
+      kpi('Registered (shown)', num(state.agents.length), state.evidenceClass
+        ? 'agents matching the ' + state.evidenceClass + ' class filter, of ' + state.agentsAll.length + ' registered'
+        : 'agents that can hold permits', PALETTE.info),
       kpi('Active', num(active.length), 'of ' + state.agents.length + ' registered agents', PALETTE.ok),
       // Attestor signs every receipt with its OWN service identity key. An
       // agent's public key is recorded metadata; it is never used to sign
@@ -1080,13 +1246,29 @@
         '<td>' + esc(a.kind || '') + '</td>' +
         '<td>' + esc(a.status || '') + '</td>' +
         '<td class="mono">' + (a.publicKey ? esc(String(a.publicKey).slice(0, 16)) + '…' : '—') + '</td>' +
+        '<td>' + classBadge(a.evidenceClass) + '</td>' +
         '<td><button class="ghost" data-agent-status="' + esc(a.id) + '" data-status="' +
           (suspended ? 'active' : 'suspended') + '">' +
           (suspended ? 'Restore' : 'Retire') + '</button></td>' +
         '</tr>';
     }).join('');
     var empty = $('agents-empty');
-    if (empty) empty.hidden = state.agents.length > 0;
+    if (empty) {
+      empty.hidden = state.agents.length > 0;
+      empty.textContent = state.evidenceClass
+        ? 'No ' + state.evidenceClass + ' agents. Other classes exist - the filter is showing one class only.'
+        : 'No agents registered yet.';
+    }
+
+    // The denominator states WHICH population is on screen. A filtered
+    // table that does not say so reads as the whole population.
+    var denom = $('agents-denominator');
+    if (denom) {
+      denom.textContent = classFilterNote() + ' ' + state.agents.length +
+        (state.evidenceClass
+          ? ' agents shown, of ' + state.agentsAll.length + ' registered.'
+          : ' agents registered.');
+    }
   }
 
   /**
@@ -1361,8 +1543,9 @@
     });
 
     $('outcomes-kpis').innerHTML = [
-      kpi('Outcomes', num(outcomes.length), 'loaded (the service holds ' +
-        num(state.health && state.health.counts ? state.health.counts.outcomes : outcomes.length) + ')', PALETTE.info),
+      kpi('Outcomes', num(outcomes.length), 'loaded' + (state.evidenceClass
+        ? ' (' + state.evidenceClass + ' only)' : '') + ' - the service holds ' +
+        num(state.health && state.health.counts ? state.health.counts.outcomes : outcomes.length), PALETTE.info),
       kpi('Verified', num(verified), 'of ' + outcomes.length + ' loaded outcomes checked against their signature', PALETTE.ok),
       kpi('Overcharged', num(overcharged), 'of ' + outcomes.length + ' loaded outcomes priced above the declaration', overcharged ? PALETTE.bad : PALETTE.slate),
       kpi('Undercharged', num(undercharged), 'of ' + outcomes.length + ' loaded outcomes priced below the declaration', undercharged ? PALETTE.warn : PALETTE.slate),
@@ -1370,6 +1553,9 @@
     ].join('');
 
     $('outcomes-empty').hidden = outcomes.length > 0;
+    $('outcomes-empty').textContent = state.evidenceClass
+      ? 'No ' + state.evidenceClass + ' outcomes. Other classes exist - the filter is showing one class only.'
+      : 'No outcomes attested yet.';
     $('outcome-rows').innerHTML = outcomes.map(function (o) {
       var status = priceStatus(o);
       var v = state.verifications[o.id];
@@ -1394,14 +1580,23 @@
         '<td>' + witness + '</td>' +
         '<td>' + attestation + signer + '</td>' +
         '<td>' + esc(shortTime(o.createdAt)) + '</td>' +
+        '<td>' + classBadge(o.evidenceClass) + '</td>' +
         '</tr>';
     }).join('');
+
+    // The denominator states WHICH population is on screen.
+    var odenom = $('outcomes-denominator');
+    if (odenom) {
+      odenom.textContent = classFilterNote() + ' ' + outcomes.length +
+        ' outcomes loaded, each with the class it was read under.';
+    }
 
     // Price status mix - each slice is its share of ALL LOADED outcomes.
     var priceSegments = countSegments(outcomes, function (o) { return priceStatus(o); });
     $('outcomes-mix').innerHTML = donut(priceSegments, num(outcomes.length), 'outcomes');
     $('outcomes-mix-denominator').textContent = 'Each slice is that price status’s share of the ' +
-      outcomes.length + ' loaded outcomes. The list is capped at ' + OUTCOME_LIST_LIMIT +
+      outcomes.length + ' loaded outcomes. ' + classFilterNote() +
+      ' The list is capped at ' + OUTCOME_LIST_LIMIT +
       ' rows by the service, so it is a slice of the total, not the total.';
 
     // Attestation mix - verified / invalid / unchecked.
@@ -1412,14 +1607,14 @@
     ];
     $('attestation-mix').innerHTML = donut(attestationSegments, num(outcomes.length), 'outcomes');
     $('attestation-denominator').textContent = 'Each slice is that attestation result’s share of the ' +
-      outcomes.length + ' loaded outcomes (of which ' + unchecked + ' are not yet checked). The list is capped at ' +
-      OUTCOME_LIST_LIMIT + ' rows by the service.';
+      outcomes.length + ' loaded outcomes (of which ' + unchecked + ' are not yet checked). ' +
+      classFilterNote() + ' The list is capped at ' + OUTCOME_LIST_LIMIT + ' rows by the service.';
 
     renderCounts();
   }
 
   function loadOutcomes() {
-    return load('/api/outcomes', 'outcomes', function (payload) {
+    return load('/api/outcomes' + classQuery(), 'outcomes', function (payload) {
       state.outcomes = (payload && payload.outcomes) || [];
       state.loaded.outcomes = true;
       // The verification results belong to the PREVIOUS set of outcomes.
@@ -1814,7 +2009,8 @@
     var actionCount = Object.keys(actions).length;
 
     $('audit-kpis').innerHTML = [
-      kpi('Entries', num(entries.length), 'chain entries loaded', PALETTE.info),
+      kpi('Entries', num(entries.length), 'chain entries loaded' + (state.evidenceClass
+        ? ' (' + state.evidenceClass + ' only)' : ''), PALETTE.info),
       kpi('Chain', chain ? (chain.ok ? 'intact' : 'broken') : 'unknown',
         chain ? (chain.ok ? chain.entries + ' links verified' : 'broken at seq ' + (chain.brokenAt === undefined ? '?' : chain.brokenAt))
               : 'integrity not yet checked',
@@ -1825,6 +2021,9 @@
     ].join('');
 
     $('audit-empty').hidden = entries.length > 0;
+    $('audit-empty').textContent = state.evidenceClass
+      ? 'No ' + state.evidenceClass + ' chain entries. Other classes exist - the filter is showing one class only.'
+      : 'No audit entries yet.';
     $('audit-rows').innerHTML = entries.map(function (e) {
       return '<tr>' +
         '<td>' + esc(e.seq) + '</td>' +
@@ -1834,18 +2033,22 @@
         '<td>' + esc(e.detail === null || e.detail === undefined ? '-' :
           (typeof e.detail === 'object' ? JSON.stringify(e.detail) : e.detail)) + '</td>' +
         '<td>' + esc(shortHash(e.hash)) + '</td>' +
+        '<td>' + classBadge(e.evidenceClass) + '</td>' +
         '</tr>';
     }).join('');
 
-    $('audit-denominator').textContent = entries.length
+    $('audit-denominator').textContent = classFilterNote() + ' ' + (entries.length
       ? 'The ' + entries.length + ' most recent chain entries, newest first. Each hash covers the entry before it.'
-      : 'Most recent entries first.';
+      : 'Most recent entries first.');
 
     renderCounts();
   }
 
   function loadAudit() {
-    load('/api/audit?limit=100', 'audit', function (payload) {
+    // The audit route already carries ?limit=100, so the class parameter is
+    // appended with & - and omitted entirely when the filter is blank.
+    var classParam = state.evidenceClass ? '&class=' + encodeURIComponent(state.evidenceClass) : '';
+    load('/api/audit?limit=100' + classParam, 'audit', function (payload) {
       state.auditEntries = (payload && payload.entries) || [];
       state.loaded.audit = true;
       renderAudit();
@@ -1854,6 +2057,247 @@
       state.chain = payload;
       renderAudit();
     }, 'audit-notice');
+  }
+
+  // --- evidence class --------------------------------------------------------
+
+  /**
+   * THE CLASS COUNTS ARE THE SERVICE'S, NOT OURS.
+   *
+   * The counts in the filter strip and in the Evidence panel's KPI tiles
+   * are the service's whole-chain counts, taken verbatim from
+   * /api/evidence/classes. They are never recomputed from the page that
+   * happens to be loaded - a filtered page would produce a filtered
+   * count, and a capped list would produce a smaller one, and either
+   * would be a number the backend never produced.
+   */
+  function renderClassCounts() {
+    var el = $('evidence-class-counts');
+    if (!el) return;
+    var counts = state.evidenceCounts;
+    if (!counts) {
+      el.textContent = 'counts not loaded';
+      return;
+    }
+    el.textContent = 'production ' + num(counts.production) +
+      ' · testing ' + num(counts.testing) +
+      ' · unclassified ' + num(counts.unclassified) +
+      ' · chain ' + num(counts.total);
+  }
+
+  function renderEvidenceKpis() {
+    var counts = state.evidenceCounts;
+    if (!counts) {
+      $('evidence-kpis').innerHTML = '';
+      return;
+    }
+    $('evidence-kpis').innerHTML = [
+      kpi('Production', num(counts.production), 'chain entries declared production by an operator', CLASS_COLORS.production),
+      kpi('Testing', num(counts.testing), 'chain entries declared testing by an operator', CLASS_COLORS.testing),
+      kpi('Unclassified', num(counts.unclassified), 'chain entries with no class declared', CLASS_COLORS.unclassified),
+      kpi('Chain total', num(counts.total), 'the whole chain, counted by the service', PALETTE.info)
+    ].join('');
+  }
+
+  function loadEvidenceClasses() {
+    return load('/api/evidence/classes', 'evidence classes', function (payload) {
+      state.evidenceClasses = (payload && payload.classes) || [];
+      state.evidenceCounts = (payload && payload.counts) || null;
+      state.loaded.evidence = true;
+      renderEvidence();
+      renderClassCounts();
+    }, 'evidence-notice');
+  }
+
+  function renderEvidence() {
+    var rows = $('evidence-rows');
+    if (!rows) return;
+    var classes = state.evidenceClasses;
+
+    renderEvidenceKpis();
+
+    rows.innerHTML = classes.map(function (c) {
+      var subjectType = c.subjectType === null || c.subjectType === undefined ? '' : String(c.subjectType);
+      var subjectId = c.subjectId === null || c.subjectId === undefined ? '' : String(c.subjectId);
+      var label = c.subjectLabel ? String(c.subjectLabel) : subjectId;
+      // The withdraw button carries the subject type and id as data
+      // attributes, so the handler never parses the row back out of the
+      // DOM - and both are escaped, so a subject can never become markup.
+      return '<tr>' +
+        '<td>' + esc(label) + (label !== subjectId ? '<span class="sub-id">' + esc(subjectId) + '</span>' : '') + '</td>' +
+        '<td>' + esc(subjectType) + '</td>' +
+        '<td>' + classBadge(c.class) + '</td>' +
+        '<td>' + esc(c.note === null || c.note === undefined || c.note === '' ? '—' : c.note) + '</td>' +
+        '<td>' + esc(c.setBy === null || c.setBy === undefined || c.setBy === '' ? '—' : c.setBy) + '</td>' +
+        '<td>' + esc(shortTime(c.setAt)) + '</td>' +
+        '<td><button class="ghost" data-evidence-withdraw="1" data-subject-type="' + esc(subjectType) +
+          '" data-subject-id="' + esc(subjectId) + '">Withdraw</button></td>' +
+        '</tr>';
+    }).join('');
+
+    var empty = $('evidence-empty');
+    if (empty) empty.hidden = classes.length > 0;
+
+    var denom = $('evidence-denominator');
+    if (denom) {
+      denom.textContent = classes.length
+        ? 'Class declarations on record: ' + classes.length + '. The counts above are the service’s whole-chain counts.'
+        : 'No class declared yet. Everything is unclassified until an operator says otherwise.';
+    }
+
+    var key = $('evidence-key');
+    if (key) key.innerHTML = classKeyRows().join('');
+  }
+
+  /**
+   * Declare a class.
+   *
+   * This is a MUTATION: it needs the service key, and it is audited by
+   * the service. The console never decides a class on its own, and it
+   * never guesses one from a credential's name.
+   */
+  function declareEvidenceClass() {
+    var status = $('evidence-declare-status');
+    status.className = 'action-status';
+    var subjectType = $('evidence-subject-type').value;
+    var subjectId = ($('evidence-subject').value || '').trim();
+    var cls = $('evidence-class').value;
+    var note = ($('evidence-note').value || '').trim();
+
+    if (!subjectId) {
+      status.textContent = 'A subject is required - type the label or id you can read.';
+      status.className = 'action-status bad';
+      return Promise.resolve();
+    }
+    if (!state.key) {
+      status.textContent = 'No service key saved - changing a class is a mutation and the service requires the key.';
+      status.className = 'action-status bad';
+      showNotice('evidence-notice', 'warn',
+        'This add-on tab is not authorised: changing an evidence class is a mutation and the service requires the service key. Use "Connect API key" in the header.');
+      return Promise.resolve();
+    }
+
+    var body = { subjectType: subjectType, subjectId: subjectId, class: cls };
+    if (note) body.note = note;
+
+    // Only the three known classes are sent. The vocabulary is closed -
+    // an unknown class would be a 400, and the console does not offer one.
+    if (!Object.prototype.hasOwnProperty.call(CLASS_COLORS, cls)) {
+      status.textContent = 'Unknown class - choose production, testing or unclassified.';
+      status.className = 'action-status bad';
+      return Promise.resolve();
+    }
+
+    status.textContent = 'declaring…';
+    return api('/api/evidence/classes', { method: 'POST', body: body }).then(function (res) {
+      var previous = res && res.previous ? res.previous : 'unclassified';
+      status.textContent = 'declared ' + (res && res.subjectId ? res.subjectId : subjectId) +
+        ' as ' + (res && res.class ? res.class : cls) + ' (was ' + previous + ')';
+      status.className = 'action-status ok';
+      clearBanners();
+      clearNotice('evidence-notice');
+      // The list on record is re-read after every successful mutation,
+      // and so are the filtered lists - a class change moves rows between
+      // the filtered populations.
+      loadEvidenceClasses();
+      refreshClassFilteredLists();
+    }).catch(function (err) {
+      if (err.transport) {
+        status.textContent = err.message;
+        status.className = 'action-status bad';
+        markOffline(err);
+        showTransportNotice('evidence-notice',
+          'Service not running - the class was not declared. The declarations below are the last known state.');
+      } else {
+        // The service's OWN message and status, never a generic "failed".
+        status.textContent = refusalText(err, 'declare class');
+        status.className = 'action-status bad';
+        markRefused(err, 'declare class');
+        showNotice('evidence-notice', 'warn', refusalText(err, 'declare class'));
+      }
+    });
+  }
+
+  /**
+   * Withdraw a class declaration.
+   *
+   * The DELETE route puts the subject back to 'unclassified'. It does not
+   * delete history: the declaration change is itself an audited entry.
+   */
+  function withdrawEvidenceClass(subjectType, subjectId) {
+    if (!subjectType || !subjectId) return Promise.resolve();
+    var status = $('evidence-declare-status');
+    status.className = 'action-status';
+    if (!state.key) {
+      status.textContent = 'No service key saved - withdrawing a class is a mutation and the service requires the key.';
+      status.className = 'action-status bad';
+      showNotice('evidence-notice', 'warn',
+        'This add-on tab is not authorised: withdrawing an evidence class is a mutation and the service requires the service key. Use "Connect API key" in the header.');
+      return Promise.resolve();
+    }
+
+    status.textContent = 'withdrawing…';
+    var path = '/api/evidence/classes/' + encodeURIComponent(subjectType) + '/' + encodeURIComponent(subjectId);
+    return api(path, { method: 'DELETE' }).then(function (res) {
+      var previous = res && res.previous ? res.previous : 'unclassified';
+      status.textContent = 'withdrew the class from ' + subjectId + ' (was ' + previous + ', now unclassified)';
+      status.className = 'action-status ok';
+      clearBanners();
+      clearNotice('evidence-notice');
+      loadEvidenceClasses();
+      refreshClassFilteredLists();
+    }).catch(function (err) {
+      if (err.transport) {
+        status.textContent = err.message;
+        status.className = 'action-status bad';
+        markOffline(err);
+        showTransportNotice('evidence-notice',
+          'Service not running - the class was not withdrawn. The declarations below are the last known state.');
+      } else {
+        status.textContent = refusalText(err, 'withdraw class');
+        status.className = 'action-status bad';
+        markRefused(err, 'withdraw class');
+        showNotice('evidence-notice', 'warn', refusalText(err, 'withdraw class'));
+      }
+    });
+  }
+
+  /**
+   * Re-read every list the class filter applies to.
+   *
+   * A class change moves rows between the filtered populations, so the
+   * filtered lists have to be re-read rather than left showing the
+   * population the subject used to be in.
+   */
+  function refreshClassFilteredLists() {
+    loadPermits();
+    loadOutcomes();
+    loadAudit();
+    loadAgents();
+  }
+
+  /**
+   * Change the class filter.
+   *
+   * The filter is a VIEW filter over what the service returns. It is
+   * applied by the service (the lists are re-read with ?class=), so the
+   * console never filters a list locally and never decides a class.
+   */
+  function setEvidenceClass(value) {
+    var next = value === null || value === undefined ? '' : String(value);
+    // Only the three known classes are accepted, and the blank means no
+    // filter. Anything else is refused rather than sent to the API - an
+    // unknown class is a 400 there, and a console that offers one would
+    // be offering a class the vocabulary does not have.
+    if (next && !Object.prototype.hasOwnProperty.call(CLASS_COLORS, next)) next = '';
+    if (next === state.evidenceClass) return;
+    state.evidenceClass = next;
+    var select = $('evidence-class-filter');
+    if (select) select.value = next;
+    // Every affected list is re-read under the new filter, so what is on
+    // screen is the service's filtered population and not a locally
+    // trimmed version of the unfiltered one.
+    refreshClassFilteredLists();
   }
 
   // --- health ---------------------------------------------------------------
@@ -1890,6 +2334,7 @@
     if (name === 'agents') loadAgents();
     if (name === 'prices') loadPrices();
     if (name === 'audit') loadAudit();
+    if (name === 'evidence') loadEvidenceClasses();
   }
 
   // --- service key ----------------------------------------------------------
@@ -2019,6 +2464,24 @@
     $('agent-register').addEventListener('click', registerAgent);
     $('price-declare').addEventListener('click', declarePrice);
     $('price-check').addEventListener('click', checkPrice);
+    $('evidence-refresh').addEventListener('click', loadEvidenceClasses);
+    $('evidence-declare').addEventListener('click', declareEvidenceClass);
+
+    // The withdraw button on each declaration row. The subject type and
+    // id come from data attributes on the button, so nothing is parsed
+    // back out of the row.
+    $('evidence-rows').addEventListener('click', function (event) {
+      var btn = event.target.closest ? event.target.closest('button[data-evidence-withdraw]') : null;
+      if (!btn) return;
+      withdrawEvidenceClass(btn.getAttribute('data-subject-type'), btn.getAttribute('data-subject-id'));
+    });
+
+    // The global class filter. It applies to the audit list, the permits
+    // list, the outcomes list and the agents table - the lists the
+    // service can filter itself.
+    $('evidence-class-filter').addEventListener('change', function () {
+      setEvidenceClass($('evidence-class-filter').value);
+    });
 
     // The key UI. The dialog is a plain <div> rather than <dialog> because
     // the Electron webview's dialog support varies by version, and a
@@ -2094,6 +2557,10 @@
       loadOutcomes();
       loadPrices();
       loadAudit();
+      // The class counts in the global filter strip are the service's
+      // whole-chain counts, so they are read on every load rather than
+      // only when the Evidence tab is opened.
+      loadEvidenceClasses();
     });
 
     // The page must recover. A retry every 8 seconds re-checks the service

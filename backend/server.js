@@ -44,6 +44,9 @@ import {
   touchRetention, retentionSummary, retentionDetail,
   issueApiKey, verifyApiKey, revokeApiKey, listApiKeys, registerApiKey,
   findApiKeyByHash, checkpoint, DATA_DIR, withActor,
+  listAudit, listEvidenceClasses, setEvidenceClass, evidenceClassCounts,
+  evidenceClassForSubject, resolveCredentialSubjectId,
+  EVIDENCE_CLASSES, EVIDENCE_SUBJECT_TYPES,
 } from './lib/db.js';
 import { getProver, listProvers, DISCLOSABLE_FIELDS } from './lib/prover.js';
 
@@ -354,13 +357,150 @@ app.post('/api/agents/:id/status', requireKey, wrap(async (req, res) => {
 }));
 
 app.get('/api/agents', wrap(async (req, res) => {
-  res.json({ agents: listAgents() });
+  // The class filter is a FILTER, not a switch: a blank box means "not
+  // filtering", and an unrecognised class is a 400 rather than a silently
+  // empty list. It is applied in SQL before the limit, so the rows
+  // returned are the rows that actually match.
+  const requested = req.query.class === undefined || req.query.class === '' ? null : String(req.query.class);
+  if (requested !== null && !EVIDENCE_CLASS_VALUES.includes(requested)) {
+    throw bad('class must be one of: production, testing, unclassified.');
+  }
+  res.json({ agents: listAgents({ evidenceClass: requested }) });
 }));
 
 app.get('/api/agents/:id', wrap(async (req, res) => {
   const agent = getAgent(req.params.id);
   if (!agent) throw bad('No such agent.', 'NOT_FOUND', 404);
   res.json(agent);
+}));
+
+// ---------------------------------------------------------------------------
+// Evidence classes
+//
+// SEPARATING TEST ACTIVITY FROM REAL OPERATOR ACTIVITY.
+//
+// The database holds both. A probe, a harness and a verifier leave records
+// that look exactly like an operator's records, and a console that shows
+// them together cannot be read: every entry looks unexplained.
+//
+// The class is an explicit DECLARATION by the operator, not something
+// inferred from a credential's name. "mcp-integration" does not mean
+// "test" - an operator may well drive a production workflow through the
+// MCP integration, and a test harness may well hold the bootstrap key.
+// So the operator says which is which, and the answer is stored with the
+// reason, the credential that made the declaration, and the time.
+//
+// NOTHING HERE REWRITES HISTORY. The chain's rows are untouched; the class
+// of an entry is derived at read time from the credential that made it.
+// Every change to a declaration is itself an audited entry, so the
+// classification is evidence rather than an annotation.
+// ---------------------------------------------------------------------------
+
+/**
+ * The class vocabulary, shared by every list that accepts a class filter.
+ *
+ * The audit list, the agents list, the permits list and the outcomes list
+ * all answer `?class=`, and they must answer it the same way - otherwise
+ * the console shows two different meanings for one control.
+ */
+const EVIDENCE_CLASS_VALUES = ['production', 'testing', 'unclassified'];
+
+/**
+ * The class vocabulary, checked before it reaches storage.
+ *
+ * A class is either production or testing, or the explicit absence of a
+ * declaration - which is named 'unclassified' rather than left blank, so
+ * the console can say "nobody has classified this" instead of inventing a
+ * fourth category.
+ */
+function evidenceClassInput(value) {
+  const cls = str(value, 'class', { max: 20 });
+  if (![...EVIDENCE_CLASSES, 'unclassified'].includes(cls)) {
+    throw bad(`class must be one of: ${EVIDENCE_CLASSES.join(', ')}, or unclassified.`);
+  }
+  return cls;
+}
+
+function evidenceSubjectInput(value) {
+  const subjectType = str(value, 'subjectType', { max: 20 });
+  if (!EVIDENCE_SUBJECT_TYPES.includes(subjectType)) {
+    throw bad(`subjectType must be one of: ${EVIDENCE_SUBJECT_TYPES.join(', ')}.`);
+  }
+  return subjectType;
+}
+
+/**
+ * Resolve what the caller MEANT by a subject reference, to its stable id.
+ *
+ * A credential may be named by its id or by its label; an agent is named by
+ * its id either way. The stored declaration is always against the id, so a
+ * label that is taken again cannot reclassify the old credential's
+ * evidence.
+ */
+function resolveSubjectId(subjectType, reference) {
+  if (subjectType === 'agent') {
+    const agent = getAgent(reference);
+    if (!agent) throw bad(`No such agent: ${reference}.`, 'NOT_FOUND', 404);
+    return agent.id;
+  }
+  let resolved = null;
+  try {
+    resolved = resolveCredentialSubjectId(reference);
+  } catch (err) {
+    if (err && err.code === 'AMBIGUOUS_SUBJECT') {
+      throw bad(err.message, 'AMBIGUOUS_SUBJECT', 409);
+    }
+    throw err;
+  }
+  if (!resolved) throw bad(`No such credential: ${reference}.`, 'NOT_FOUND', 404);
+  return resolved;
+}
+
+app.get('/api/evidence/classes', wrap(async (req, res) => {
+  // Every declaration on record, with the class it gives a subject.
+  //
+  // The counts are over the WHOLE chain, not over the page the caller
+  // loaded. A console that divides the entries it happens to have loaded
+  // by the total reports a share of a slice as if it were a share of the
+  // population, so the denominator comes from the service.
+  res.json({ classes: listEvidenceClasses(), counts: evidenceClassCounts() });
+}));
+
+app.post('/api/evidence/classes', requireKey, wrap(async (req, res) => {
+  const subjectType = evidenceSubjectInput(req.body?.subjectType);
+  const subjectRef = str(req.body?.subjectId, 'subjectId', { max: 120 });
+  const cls = evidenceClassInput(req.body?.class);
+  const note = req.body?.note === undefined || req.body?.note === null
+    ? null
+    : str(req.body.note, 'note', { max: 500 });
+  // The subject is resolved to its STABLE id before anything is written.
+  //
+  // An operator says "the mcp-integration credential"; the declaration is
+  // stored against the key's id. A label that several live credentials
+  // share is AMBIGUOUS and is refused with a 409 rather than resolved to
+  // whichever one happened to be found first - guessing here would
+  // classify the wrong credential's evidence.
+  const subjectId = resolveSubjectId(subjectType, subjectRef);
+  res.status(201).json(setEvidenceClass({ subjectType, subjectId, class: cls, note }));
+}));
+
+/**
+ * Withdraw a declaration.
+ *
+ * "Unclassified" is a real answer, not the absence of one: an operator may
+ * have classified a credential and then changed their mind, and the fact
+ * that they withdrew it is worth keeping. The withdrawal is audited, and
+ * the subject returns to the default.
+ */
+app.delete('/api/evidence/classes/:subjectType/:subjectId', requireKey, wrap(async (req, res) => {
+  const subjectType = evidenceSubjectInput(req.params.subjectType);
+  const subjectRef = str(req.params.subjectId, 'subjectId', { max: 120 });
+  const subjectId = resolveSubjectId(subjectType, subjectRef);
+  const existing = evidenceClassForSubject(subjectType, subjectId);
+  if (!existing) {
+    throw bad(`No declaration for ${subjectType} ${subjectId}.`, 'NOT_FOUND', 404);
+  }
+  res.json(setEvidenceClass({ subjectType, subjectId, class: 'unclassified', note: null }));
 }));
 
 // ---------------------------------------------------------------------------
@@ -881,10 +1021,17 @@ app.post('/api/permits', requireKey, wrap(async (req, res) => {
 }));
 
 app.get('/api/permits', wrap(async (req, res) => {
+  // A permit inherits its agent's class, so the class filter is the agent's
+  // class. It is applied before the limit, in SQL.
+  const requested = req.query.class === undefined || req.query.class === '' ? null : String(req.query.class);
+  if (requested !== null && !EVIDENCE_CLASS_VALUES.includes(requested)) {
+    throw bad('class must be one of: production, testing, unclassified.');
+  }
   res.json({
     permits: listPermits({
       agentId: req.query.agentId === undefined || req.query.agentId === '' ? null : String(req.query.agentId),
       status: req.query.status === undefined || req.query.status === '' ? null : String(req.query.status),
+      evidenceClass: requested,
       limit: qnum(req.query, 'limit', 200, { integer: true, min: 1, max: 1000 }),
     }),
   });
@@ -1040,11 +1187,18 @@ app.get('/api/outcomes', wrap(async (req, res) => {
   // the empty string, so the list came back empty and looked like there
   // were no outcomes at all. A blank box means "not filtering".
   const filter = (value) => (value === undefined || value === null || value === '' ? null : String(value));
+  // An outcome inherits its agent's class, so the class filter is the
+  // agent's class. Applied before the limit, in SQL.
+  const requested = filter(req.query.class);
+  if (requested !== null && !EVIDENCE_CLASS_VALUES.includes(requested)) {
+    throw bad('class must be one of: production, testing, unclassified.');
+  }
   res.json({
     outcomes: listOutcomes({
       agentId: filter(req.query.agentId),
       permitId: filter(req.query.permitId),
       nodeLicence: filter(req.query.nodeLicence),
+      evidenceClass: requested,
       limit: qnum(req.query, 'limit', 200, { integer: true, min: 1, max: 1000 }),
     }),
   });
@@ -1481,19 +1635,15 @@ app.get('/api/proof-of-work', wrap(async (req, res) => {
 
 app.get('/api/audit', wrap(async (req, res) => {
   const limit = qnum(req.query, 'limit', 200, { integer: true, min: 1, max: 1000 });
-  const rows = db
-    .prepare('SELECT * FROM audit ORDER BY seq DESC LIMIT ?')
-    .all(limit)
-    .map((row) => ({
-      seq: row.seq,
-      ts: row.ts,
-      action: row.action,
-      actor: row.actor,
-      detail: JSON.parse(row.detail || '{}'),
-      prevHash: row.prev_hash,
-      hash: row.hash,
-    }));
-  res.json({ entries: rows });
+  // The class filter is a FILTER, not a switch. An empty box means "not
+  // filtering" - the same rule the permits and outcomes lists use - and an
+  // unrecognised class is a 400 rather than a silently empty list.
+  const requested = req.query.class === undefined || req.query.class === '' ? null : String(req.query.class);
+  if (requested !== null && !EVIDENCE_CLASS_VALUES.includes(requested)) {
+    throw bad('class must be one of: production, testing, unclassified.');
+  }
+  const action = req.query.action === undefined || req.query.action === '' ? null : String(req.query.action);
+  res.json({ entries: listAudit({ limit, action, evidenceClass: requested }) });
 }));
 
 app.get('/api/audit/verify', wrap(async (req, res) => {

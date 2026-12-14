@@ -12,7 +12,7 @@
     "test:routes": "node tests/routes.mjs",
     "test:nodeurl": "node tests/node-url.mjs",
     "test:spendcap": "node tests/spend-cap.mjs",
-    "test:all": "npm run test:routes && npm run test:nodeurl && npm run test:spendcap && npm run test:api-hardening && npm run test:takeover && npm run test:mcp && npm run test",
+    "test:all": "npm run test:routes && npm run test:nodeurl && npm run test:spendcap && npm run test:api-hardening && npm run test:evidence-class && npm run test:takeover && npm run test:mcp && npm run test",
     "install-addon": "node addon/scripts/install-addon.js",
     "register-mcp": "node addon/mcp/setup.js",
     "reload-addon": "node scripts/reload-addon.mjs",
@@ -27,7 +27,8 @@
     "doctor": "node scripts/doctor.mjs",
     "test:api-hardening": "node tests/api-hardening.mjs",
     "test:takeover": "node tests/takeover-guard.mjs",
-    "node:plug-play": "node scripts/node-plug-play.mjs"
+    "node:plug-play": "node scripts/node-plug-play.mjs",
+    "test:evidence-class": "node tests/evidence-class.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
