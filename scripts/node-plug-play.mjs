@@ -141,6 +141,21 @@ try {
   const agentId = reg.body?.agent?.id ?? reg.body?.id;
   check('an agent is registered', !!agentId, agentId || 'none');
 
+  // The probe is TESTING evidence, and it must say so. An agent left
+  // unclassified is an agent whose evidence cannot be told apart from
+  // the operator's real work, and this script creates one on every run -
+  // so it declares its own probe rather than leaving a trail of
+  // unclassified evidence behind it.
+  const cls = await api('POST', '/api/evidence/classes', {
+    subjectType: 'agent',
+    subjectId: agentId,
+    class: 'testing',
+    note: 'node plug-and-play probe agent',
+  });
+  check('the probe agent is classified as testing evidence',
+    cls.status === 201 && (cls.body?.class ?? cls.body?.declaration?.class) === 'testing',
+    `status=${cls.status} class=${cls.body?.class ?? cls.body?.declaration?.class ?? '-'}`);
+
   const expiry = new Date(Date.now() + 3600_000).toISOString();
   const permit = await api('POST', '/api/permits', {
     agentId,

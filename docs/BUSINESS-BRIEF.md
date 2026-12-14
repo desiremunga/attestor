@@ -269,7 +269,7 @@ one third-party AI service, and one node operator on the supply side.
 | Declared-vs-observed price reconciliation | Implemented, moves no money |
 | Hash-linked audit chain | Implemented, chain integrity verified; every entry names the credential that made the change |
 | Buyer-side and node-side modes | Implemented, role signed into every receipt |
-| Node-mode plug-and-play | Declared once; calls then default to the declared node; foreign-node receipts refused. Verified end to end against the shipped service by `npm run node:plug-play` (18 checks) |
+| Node-mode plug-and-play | Declared once; calls then default to the declared node; foreign-node receipts refused. Verified end to end against the shipped service by `npm run node:plug-play` (19 checks); the verifier declares its own probe agent as testing evidence and retires it rather than deleting it |
 | Selective disclosure | Real provider seam; Phase 1 provider is explicitly non-ZK |
 | MCP tools for the assistant | 19 tools, registered and live |
 | Operator UI in Mosaic | Seven panels, deployment/liveness/readiness, evidence console, evidence-class policy and filter |
