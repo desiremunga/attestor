@@ -274,7 +274,7 @@ one third-party AI service, and one node operator on the supply side.
 | MCP tools for the assistant | 19 tools, registered and live |
 | Operator UI in Mosaic | Seven panels, deployment/liveness/readiness, evidence console, evidence-class policy and filter |
 | Agent knowledge base | Vault box, policy prose only — no PHI, no keys, no clinical text |
-| Test suite | 411 automated checks passing (159 integration/security, 68 MCP end-to-end, 63 API hardening, 68 evidence class, 13 takeover guard, 14 route sweep, 12 node-URL, 14 spend-cap) |
+| Test suite | 412 automated checks passing (159 integration/security, 69 MCP end-to-end, 63 API hardening, 68 evidence class, 13 takeover guard, 14 route sweep, 12 node-URL, 14 spend-cap) |
 | Evidence classification | Explicit operator policy separating production evidence from testing evidence, by credential and by agent. Never inferred from a credential's name; stored against a stable id; no history rewritten; every change audited |
 
 ---

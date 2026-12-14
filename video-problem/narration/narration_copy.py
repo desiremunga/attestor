@@ -22,8 +22,8 @@ the docs on 2026-12-12. Do not add a number here without checking it.
 
   - 19 MCP tools: ten read-only, nine requiring a key.
     (addon/mcp/server.js and tests/mcp-e2e.mjs both assert the exact set.)
-  - 411 automated checks passing, across eight suites:
-    159 integration/security, 68 MCP end-to-end, 63 API hardening,
+  - 412 automated checks passing, across eight suites:
+    159 integration/security, 69 MCP end-to-end, 63 API hardening,
     68 evidence class, 13 takeover guard, 14 route sweep, 12 node-URL,
     14 spend-cap.
   - x402 signs a receipt on every 200, but that receipt carries no amount

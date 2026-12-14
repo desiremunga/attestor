@@ -442,10 +442,13 @@ pretending to work.
 ## Tests
 
 ```bash
-npm test            # 139 integration + security checks against a scratch database
-npm run test:mcp    # 52 MCP end-to-end checks against its own scratch service
-npm run test:routes # 14 route-sweep checks, including every POST route's refusal path
-npm run test:all
+npm test                 # 159 integration + security checks against a scratch database
+npm run test:mcp         # 69 MCP end-to-end checks against its own scratch service
+npm run test:routes      # 14 route-sweep checks, including every POST route's refusal path
+npm run test:api-hardening # 63 HTTP edge checks
+npm run test:evidence-class # 68 evidence-class checks
+npm run test:takeover    # 13 install-ownership checks
+npm run test:all         # all of the above: 412 checks
 ```
 
 The integration suite runs against a **scratch** database — the scratch paths

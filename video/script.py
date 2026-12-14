@@ -925,7 +925,7 @@ class S10(TimedScene):
             self.play(FadeIn(row, shift=UP * 0.08), run_time=0.5)
             self.wait(0.12)
 
-        badge_txt = txt("411 automated checks passing", 20, NODE, BOLD)
+        badge_txt = txt("412 automated checks passing", 20, NODE, BOLD)
         badge = VGroup(
             RoundedRectangle(corner_radius=0.28, width=badge_txt.width + 0.9, height=0.66,
                              stroke_color=NODE, stroke_width=2,
