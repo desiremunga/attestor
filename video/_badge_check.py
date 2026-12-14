@@ -1,4 +1,4 @@
-"""Prove the on-screen badge reads 308, not 205.
+"""Prove the on-screen badge reads 412, not 205.
 
 Both strings are the same length in a monospace font, so the badge's
 width and position cannot tell them apart, and binary ink matching is
@@ -8,12 +8,15 @@ glyph edges and moves edge pixels.
 So the comparison is grayscale correlation over a small alignment
 search, and the method is validated by a CONTROL: the previous build of
 this same video, which is known to say 205. If the control scores "205"
-as its best match and the new build scores "308" as its best, the
+as its best match and the new build scores "412" as its best, the
 measurement is reading the text and not the compression.
 
-Outputs PASS only if the new build matches 308 AND the control matches
-205 AND the two are separated by a clear margin.
+Outputs PASS only if the new build matches 412 AND the control matches
+205 AND the two are separated by a clear margin AND the frame could be
+measured at all. A crop that could not be measured is a failure, never
+a match.
 """
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -21,11 +24,24 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+from _pixels import MIN_CORRELATION, WINDOW_SECONDS, digit_region, find_frame, pick
+
 VIDEO = Path(__file__).resolve().parent
 FINAL = VIDEO / "final.mp4"
-OLD = Path(r"C:\Users\User\attestor-scratch\video-problem-draft\production-final-backup.mp4")
+# The CONTROL is the previous build of this same video. It is what proves
+# the correlation is reading the TEXT and not the H.264 compression, so a
+# run without it is not validated and must not report PASS.
+#
+# It lives OUTSIDE the repository, beside the toolchain venv, because it
+# is a multi-megabyte build artefact. Set ATTESTOR_VIDEO_CONTROL to point
+# somewhere else.
+OLD = Path(os.environ.get(
+    "ATTESTOR_VIDEO_CONTROL",
+    str(Path(__file__).resolve().parents[2]
+        / "attestor-video-control" / "production-final-backup.mp4"),
+))
 
-CANDIDATES = ["308 automated checks passing", "205 automated checks passing"]
+CANDIDATES = ["412 automated checks passing", "205 automated checks passing"]
 
 # The badge sits at world y = -1.55 in a frame pulled back by 1.13, so
 # 1080px covers 8.0 * 1.13 world units.
@@ -42,6 +58,8 @@ X1 = 960 + TEXT_W / 2 + 6
 # The first three characters are the number: they are what distinguishes
 # 308 from 205, and cropping them ignores the identical remainder.
 DIGIT_PX = int(TEXT_W * 3 / len(CANDIDATES[0]))
+
+REGION = (Y0, Y1, int(X0), int(X0) + DIGIT_PX)
 
 
 def render_reference(text, out_png):
@@ -71,72 +89,71 @@ def render_reference(text, out_png):
     cands[0].replace(out_png)
 
 
-def grab(video_path, tag):
-    out = VIDEO / "_cmp" / tag
-    out.mkdir(parents=True, exist_ok=True)
-    png = out / "badge.png"
-    subprocess.run(
-        ["ffmpeg", "-y", "-v", "error", "-ss", "174", "-i", str(video_path),
-         "-frames:v", "1", str(png)],
-        capture_output=True, text=True,
-    )
-    im = np.asarray(Image.open(png).convert("L")).astype(float)
-    return im[Y0:Y1, int(X0):int(X0) + DIGIT_PX]
-
-
-def best_corr(a, b):
-    """Best normalised correlation over a small alignment search."""
-    ah, aw = a.shape
-    bh, bw = b.shape
-    best = -1.0
-    for dy in range(-3, 4):
-        for dx in range(-4, 5):
-            ys, rs = slice(max(0, dy), min(ah, bh + dy)), slice(max(0, -dy), min(bh, bh + dy))
-            xs, xrs = slice(max(0, dx), min(aw, bw + dx)), slice(max(0, -dx), min(bw, bw + dx))
-            if ys.stop - ys.start < 10 or xs.stop - xs.start < 10:
-                continue
-            p, q = a[ys, xs].ravel(), b[rs, xrs].ravel()
-            if p.size != q.size or p.std() == 0 or q.std() == 0:
-                continue
-            c = float(np.corrcoef(p, q)[0, 1])
-            best = max(best, c)
-    return best
-
-
-def score(video_crop, refs):
-    return {text: best_corr(video_crop, ref) for text, ref in refs.items()}
-
-
 def main():
     refs = {}
+    full = {}
     for text in CANDIDATES:
         png = VIDEO / f"_ref_{text[:3]}.png"
         render_reference(text, png)
-        ref = np.asarray(Image.open(png).convert("L")).astype(float)
-        refs[text] = ref[Y0:Y1, int(X0):int(X0) + DIGIT_PX]
+        full[text] = np.asarray(Image.open(png).convert("L")).astype(float)
 
-    print(f"badge band y[{Y0},{Y1}]  digit region x[{int(X0)},{int(X0) + DIGIT_PX}]")
+    region = digit_region(full[CANDIDATES[0]], full[CANDIDATES[1]])
+    if region is None:
+        print("the two candidate renders are identical - the check cannot "
+              "discriminate between them")
+        return 1
+    for text in CANDIDATES:
+        refs[text] = full[text][region[0]:region[1], region[2]:region[3]]
 
-    new_scores = score(grab(FINAL, "new"), refs)
-    print("\nNEW build (delivered):")
-    for t, s in new_scores.items():
-        print(f"  vs {t!r}: correlation {s:.4f}")
+    print(f"digit region y[{region[0]},{region[1]}] x[{region[2]},{region[3]}]"
+          f"  (derived from the two candidate renders)")
+    print(f"searching the last {WINDOW_SECONDS:.0f}s of each video for the frame")
+
+    t_new, _, new_scores = find_frame(FINAL, refs, region)
+    if t_new is None:
+        print("\nNEW build (delivered): NO FRAME COULD BE MEASURED")
+        new_scores = {t: None for t in CANDIDATES}
+    else:
+        print(f"\nNEW build (delivered): frame at t={t_new}s")
+        for t, s in new_scores.items():
+            print(f"  vs {t!r}: correlation {s:.4f}"
+                  if s is not None else f"  vs {t!r}: could not be measured")
 
     control = None
-    if OLD.exists():
-        old_scores = score(grab(OLD, "old"), refs)
-        print("\nCONTROL - the previous build of this same video (known to say 205):")
-        for t, s in old_scores.items():
-            print(f"  vs {t!r}: correlation {s:.4f}")
-        control = max(old_scores, key=lambda k: old_scores[k])
+    control_available = OLD.exists()
+    if not control_available:
+        print(f"\nCONTROL MISSING: {OLD}")
+        print("  The control is what proves this measurement is reading the text")
+        print("  and not the compression. Without it the result is NOT validated,")
+        print("  so it cannot report PASS. Set ATTESTOR_VIDEO_CONTROL to the")
+        print("  previous build and re-run.")
+    if control_available:
+        t_old, _, old_scores = find_frame(OLD, refs, region)
+        if t_old is None:
+            print("\nCONTROL - the previous build of this same video "
+                  "(known to say 205): NO FRAME COULD BE MEASURED")
+            old_scores = {t: None for t in CANDIDATES}
+        else:
+            print(f"\nCONTROL - the previous build of this same video "
+                  f"(known to say 205): frame at t={t_old}s")
+            for t, s in old_scores.items():
+                print(f"  vs {t!r}: correlation {s:.4f}"
+                      if s is not None else f"  vs {t!r}: could not be measured")
+        control, control_score, _ = pick(old_scores)
 
-    best_new = max(new_scores, key=lambda k: new_scores[k])
-    margin = new_scores[best_new] - min(new_scores.values())
+    best_new, best_score, margin = pick(new_scores)
     checks = {
-        "the delivered video matches the '308' reference": best_new == CANDIDATES[0],
-        "the two candidates are clearly separated": margin > 0.10,
+        "a frame with the badge on it could be measured": best_new is not None,
+        "the delivered video matches the '412' reference":
+            best_new is not None and best_new == CANDIDATES[0]
+            and best_score >= MIN_CORRELATION and margin > 0.10,
+        "the two candidates are clearly separated":
+            margin > 0.10 and best_score >= MIN_CORRELATION,
+        "the control (previous build) is available to validate the measurement":
+            control_available,
         "the control (old build) matches the '205' reference":
-            control is None or control == CANDIDATES[1],
+            control_available and control == CANDIDATES[1]
+            and control_score >= MIN_CORRELATION,
     }
     ok = True
     print()

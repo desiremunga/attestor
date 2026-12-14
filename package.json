@@ -3,6 +3,32 @@
   "version": "0.1.0",
   "private": true,
   "description": "Attestor - the authority and attestation plane for Mosaic agents: scoped revocable permits, signed outcome attestations, price reconciliation against declared price_per_outcome, and a hash-linked audit chain.",
+  "license": "MIT",
+  "author": {
+    "name": "Desire Munga",
+    "email": "desiremunga@gmail.com",
+    "url": "https://github.com/desiremunga"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/desiremunga/attestor.git"
+  },
+  "homepage": "https://github.com/desiremunga/attestor#readme",
+  "bugs": {
+    "url": "https://github.com/desiremunga/attestor/issues"
+  },
+  "keywords": [
+    "attestation",
+    "audit-log",
+    "authorization",
+    "mosaic",
+    "permits",
+    "provenance",
+    "tamper-evident"
+  ],
+  "engines": {
+    "node": ">=23.4"
+  },
   "type": "module",
   "scripts": {
     "api": "node backend/server.js",

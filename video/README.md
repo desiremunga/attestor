@@ -1,6 +1,6 @@
 # Attestor explainer video
 
-A three-minute animated explainer of what Attestor is and does it. Built
+A three-minute animated explainer of what Attestor is and what it does. Built
 with [Manim](https://www.manim.community/) for the visuals and
 [edge-tts](https://github.com/rany2/edge-tts) for the narration.
 
@@ -36,13 +36,21 @@ frames, subtitle cue integrity, and audio levels.
 ## Running it
 
 ```bash
-python -m venv .venv && .venv/Scripts/pip install manim edge-tts pillow numpy
-.venv/Scripts/python narration/generate.py
-.venv/Scripts/python narration/word_times.py 10_close
-.venv/Scripts/python -m manim -r 1920,1080 --fps 30 --media_dir ./media script.py \
+# The venv lives OUTSIDE the repository, one level above it (these
+# commands run from this directory, so that is two levels up). A venv
+# inside the working tree is thousands of untracked files that a blanket
+# `git add -A` will sweep into the history.
+#
+# Set ATTESTOR_VIDEO_VENV to use an environment you already have.
+VENV="${ATTESTOR_VIDEO_VENV:-../../attestor-video-venv}"
+python -m venv "$VENV"
+"$VENV/Scripts/pip" install manim edge-tts pillow numpy
+"$VENV/Scripts/python" narration/generate.py
+"$VENV/Scripts/python" narration/word_times.py 10_close
+"$VENV/Scripts/python" -m manim -r 1920,1080 --fps 30 --media_dir ./media script.py \
     S01 S02 S03 S04 S05 S06 S07 S08 S09 S10
-.venv/Scripts/python build.py 1080p30
-.venv/Scripts/python verify.py
+"$VENV/Scripts/python" build.py 1080p30
+"$VENV/Scripts/python" verify.py
 ```
 
 `build.py` writes `final.mp4` to the `video/` directory.
@@ -56,6 +64,41 @@ extracts the closing frames, correlates the glyph pixels against a
 reference render of that exact string, and checks the result against a
 control (the previous build, which had no credit) to prove the
 measurement is reading the text rather than the H.264 compression.
+
+The control is not optional: without it the correlation is not
+validated, so the check reports FAIL rather than PASS. It is expected
+in `../../attestor-video-control/production-final-backup.mp4`; point
+`ATTESTOR_VIDEO_CONTROL` somewhere else to use a different one. The same
+rule applies to `_badge_check.py` and `_row_check.py`, which prove the
+on-screen counts by the same method.
+
+### The pixel proofs fail closed
+
+`_badge_check.py`, `_row_check.py` and `_credit_check.py` prove that a
+specific string is on screen in the delivered video. They share the
+machinery in `_pixels.py`, and every one of them refuses to report a
+match it cannot back up:
+
+- **The region is derived, not measured.** The two candidate strings
+  differ only in their digits, so the DIFFERENCE of the two reference
+  renders is the digits. Nothing measures a pixel constant off one
+  frame, and a layout that moves cannot leave the check reading a
+  region that is no longer there.
+- **A match needs an absolute floor as well as a margin.** The control
+  that really does carry its wording correlates above 0.99 against the
+  reference. A margin between two near-zero scores separates nothing,
+  so a match requires the best candidate AND a score above 0.80 AND a
+  clear margin over the runner-up.
+- **The frame is searched for.** The proof scans the last minute of the
+  video for the frame that carries the text instead of assuming a
+  timestamp, so a re-timed scene cannot make the check read the wrong
+  second.
+- **A crop that cannot be measured is a failure.** The frame is
+  converted to grayscale BEFORE the crop, because a crop of an odd
+  width taken straight from a chroma-subsampled source comes back one
+  pixel narrower than it was asked for. A size that does not match what
+  was requested raises, instead of being absorbed into a check that
+  reports "could not be measured" for a reason nobody can see.
 
 ### Word timings are captured separately from the narration
 

@@ -16,6 +16,14 @@ data/
 node_modules/
 npm-debug.log*
 
+# A Python virtualenv created INSIDE the working tree. The README puts
+# the video toolchain OUTSIDE the repository, because a venv here is
+# thousands of untracked files that a blanket `git add -A` will sweep
+# into the history. This rule is the backstop for anyone who ignores
+# that advice.
+.venv/
+venv/
+
 # Test scratch state (scratch databases, scratch identities, scratch logs).
 #
 # It lives OUTSIDE data/ on purpose: on a live install data/ is the

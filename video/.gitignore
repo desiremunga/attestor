@@ -30,6 +30,7 @@ _creditframes/
 _ref_*.png
 _rowref_*.png
 _credit_ref.png
+_probe_*.png
 _badge_probe.py
 _row_probe.py
 _credit_probe.py

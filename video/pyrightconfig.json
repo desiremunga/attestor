@@ -1,5 +1,6 @@
 {
-  "venv": "C:/Users/User/attestor-scratch/venv-video",
+  "venvPath": "../..",
+  "venv": "attestor-video-venv",
   "reportMissingImports": "none",
   "include": ["."]
 }
