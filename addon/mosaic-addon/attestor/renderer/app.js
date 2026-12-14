@@ -2596,7 +2596,22 @@
     // an unfocused webview throttles the timer anyway, so this cannot
     // become a request flood.
     setInterval(function () {
-      refreshHealth();
+      refreshHealth().then(function () {
+        // THE STRIP AND THE HEADER MUST NOT DISAGREE.
+        //
+        // The class counts in the always-visible filter strip are the
+        // service's whole-chain counts, and the header's chain length
+        // comes from /api/health, which is re-read on this very poll. So
+        // if the strip were left on its load-time snapshot, the console
+        // would show two different chain lengths side by side - a live
+        // one and a stale one - and the operator would have no way to
+        // tell which is which.
+        //
+        // The refresh is skipped while the service is offline: there is
+        // nothing to read, and a down service must not be polled for a
+        // second thing.
+        if (!state.service.offline) loadEvidenceClasses();
+      });
     }, 8000);
 
     // THE ROLE CAN CHANGE WHILE THE PANEL IS OPEN.
@@ -2618,11 +2633,15 @@
       if (!document.hidden) {
         refreshHealth();
         if (state.loaded.deployment) loadDeployment();
+        // The tab coming back is the moment a stale count is most likely
+        // to be read, so the strip is re-read with it.
+        loadEvidenceClasses();
       }
     });
     window.addEventListener('focus', function () {
       refreshHealth();
       if (state.loaded.deployment) loadDeployment();
+      loadEvidenceClasses();
     });
   }
 
