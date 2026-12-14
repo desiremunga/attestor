@@ -72,6 +72,34 @@ in `../../attestor-video-control/production-final-backup.mp4`; point
 rule applies to `_badge_check.py` and `_row_check.py`, which prove the
 on-screen counts by the same method.
 
+### The pixel proofs fail closed
+
+`_badge_check.py`, `_row_check.py` and `_credit_check.py` prove that a
+specific string is on screen in the delivered video. They share the
+machinery in `_pixels.py`, and every one of them refuses to report a
+match it cannot back up:
+
+- **The region is derived, not measured.** The two candidate strings
+  differ only in their digits, so the DIFFERENCE of the two reference
+  renders is the digits. Nothing measures a pixel constant off one
+  frame, and a layout that moves cannot leave the check reading a
+  region that is no longer there.
+- **A match needs an absolute floor as well as a margin.** The control
+  that really does carry its wording correlates above 0.99 against the
+  reference. A margin between two near-zero scores separates nothing,
+  so a match requires the best candidate AND a score above 0.80 AND a
+  clear margin over the runner-up.
+- **The frame is searched for.** The proof scans the last minute of the
+  video for the frame that carries the text instead of assuming a
+  timestamp, so a re-timed scene cannot make the check read the wrong
+  second.
+- **A crop that cannot be measured is a failure.** The frame is
+  converted to grayscale BEFORE the crop, because a crop of an odd
+  width taken straight from a chroma-subsampled source comes back one
+  pixel narrower than it was asked for. A size that does not match what
+  was requested raises, instead of being absorbed into a check that
+  reports "could not be measured" for a reason nobody can see.
+
 ### Word timings are captured separately from the narration
 
 The burned-in subtitles are sentence-level, which is too coarse to time a

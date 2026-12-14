@@ -47,18 +47,33 @@ def duration(video_path):
 def crop_at(video_path, t, region):
     """The grayscale crop of `region` from the frame at time `t`.
 
-    Returns None when the frame could not be read at all.
+    The frame is converted to grayscale BEFORE the crop. A crop of an
+    ODD width taken straight from the source is silently rounded down
+    to an even one, because the source is chroma-subsampled - so a
+    29-pixel-wide region comes back 28 pixels wide, and the byte count
+    does not match what was asked for. That mismatch is raised, not
+    absorbed: it is a bug in the helper, and a helper that quietly
+    returns nothing turns into a check that reports "could not be
+    measured" for a reason nobody can see.
     """
     y0, y1, x0, x1 = region
     h, w = y1 - y0, x1 - x0
     p = subprocess.run(
         ["ffmpeg", "-v", "error", "-ss", f"{t:.2f}", "-i", str(video_path),
-         "-frames:v", "1", "-vf", f"crop={w}:{h}:{x0}:{y0}",
+         "-frames:v", "1", "-vf", f"format=gray,crop={w}:{h}:{x0}:{y0}",
          "-f", "rawvideo", "-pix_fmt", "gray", "-"],
         capture_output=True)
-    if len(p.stdout) < w * h:
+    got = len(p.stdout)
+    if got == 0:
+        # No frame at that timestamp at all: the video may end between
+        # two sampled timestamps. That is a legitimate "nothing here".
         return None
-    return np.frombuffer(p.stdout[: w * h], dtype=np.uint8).reshape(h, w).astype(float)
+    if got != w * h:
+        raise RuntimeError(
+            f"ffmpeg returned {got} bytes for a {w}x{h} crop of "
+            f"{video_path} at t={t}; expected {w * h}. "
+            f"stderr: {p.stderr.decode(errors='replace')[:200]}")
+    return np.frombuffer(p.stdout, dtype=np.uint8).reshape(h, w).astype(float)
 
 
 def best_corr(a, b):
@@ -94,13 +109,49 @@ def score(crop, refs):
     return {t: best_corr(crop, r) for t, r in refs.items()}
 
 
+def digit_region(ref_a, ref_b):
+    """The exact pixels where two candidate renders differ.
+
+    The candidates are the same string with different digits, so the
+    difference image IS the digits. That removes the hand-measured pixel
+    constant: a region measured off one delivered frame goes stale the
+    moment the layout moves, and a stale region reads as "the text is
+    not there" rather than "the numbers here".
+
+    Returns (y0, y1, x0, x1), or None when the two renders are the same
+    picture - in which case the check cannot discriminate at all.
+    """
+    # The threshold is more than half the dynamic range: a pixel counts
+    # as different when one rendering has ink where the other has
+    # background. A lower threshold also picks up the anti-aliasing
+    # ripple that a sub-pixel shift in the text leaves across the WHOLE
+    # string, which would make the region cover the entire line instead
+    # of the digits that actually differ.
+    diff = np.abs(ref_a - ref_b) > 128
+    ys, xs = np.where(diff)
+    if len(ys) == 0:
+        return None
+    return (int(ys.min()), int(ys.max()) + 1, int(xs.min()), int(xs.max()) + 1)
+
+
+# A correlation has to clear an ABSOLUTE floor to mean "that text is
+# there". A margin alone is not enough: two candidates that both score
+# near zero are easy to separate from each other and say nothing about
+# either. The control that really does carry its wording scores above
+# 0.99, so the floor sits far below that and far above noise.
+MIN_CORRELATION = 0.80
+
+
 def pick(scores):
-    """The best-scoring candidate, or None when nothing could be measured."""
+    """The best-scoring candidate, its score, and the margin over the rest.
+
+    (None, 0.0, 0.0) when nothing could be measured at all.
+    """
     measured = {t: v for t, v in scores.items() if v is not None}
     if not measured:
-        return None, 0.0
+        return None, 0.0, 0.0
     best = max(measured, key=lambda t: measured[t])
-    return best, measured[best] - min(measured.values())
+    return best, measured[best], measured[best] - min(measured.values())
 
 
 def find_frame(video_path, refs, region, window=WINDOW_SECONDS, step=STEP_SECONDS):

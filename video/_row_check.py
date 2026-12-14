@@ -19,7 +19,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from _pixels import WINDOW_SECONDS, find_frame, pick
+from _pixels import MIN_CORRELATION, WINDOW_SECONDS, digit_region, find_frame, pick
 
 VIDEO = Path(__file__).resolve().parent
 FINAL = VIDEO / "final.mp4"
@@ -94,16 +94,25 @@ def render_reference(text, out_png):
 
 def main():
     refs = {}
+    full = {}
     for text in CANDIDATES:
         png = VIDEO / f"_rowref_{text[:2]}.png"
         render_reference(text, png)
-        ref = np.asarray(Image.open(png).convert("L")).astype(float)
-        refs[text] = ref[REGION[0]:REGION[1], REGION[2]:REGION[3]]
+        full[text] = np.asarray(Image.open(png).convert("L")).astype(float)
 
-    print(f"digit region x[{REGION[2]},{REGION[3]}] y[{REGION[0]},{REGION[1]}]")
+    region = digit_region(full[CANDIDATES[0]], full[CANDIDATES[1]])
+    if region is None:
+        print("the two candidate renders are identical - the check cannot "
+              "discriminate between them")
+        return 1
+    for text in CANDIDATES:
+        refs[text] = full[text][region[0]:region[1], region[2]:region[3]]
+
+    print(f"digit region y[{region[0]},{region[1]}] x[{region[2]},{region[3]}]"
+          f"  (derived from the two candidate renders)")
     print(f"searching the last {WINDOW_SECONDS:.0f}s of each video for the frame")
 
-    t_new, _, new_scores = find_frame(FINAL, refs, REGION)
+    t_new, _, new_scores = find_frame(FINAL, refs, region)
     if t_new is None:
         print("\nNEW build (delivered): NO FRAME COULD BE MEASURED")
         new_scores = {t: None for t in CANDIDATES}
@@ -122,7 +131,7 @@ def main():
         print("  so it cannot report PASS. Set ATTESTOR_VIDEO_CONTROL to the")
         print("  previous build and re-run.")
     if control_available:
-        t_old, _, old_scores = find_frame(OLD, refs, REGION)
+        t_old, _, old_scores = find_frame(OLD, refs, region)
         if t_old is None:
             print("\nCONTROL - the previous build of this same video "
                   "(known to say 16): NO FRAME COULD BE MEASURED")
@@ -133,18 +142,21 @@ def main():
             for t, s in old_scores.items():
                 print(f"  vs {t[:2]}: correlation {s:.4f}"
                       if s is not None else f"  vs {t[:2]}: could not be measured")
-        control, _ = pick(old_scores)
+        control, control_score, _ = pick(old_scores)
 
-    best_new, margin = pick(new_scores)
+    best_new, best_score, margin = pick(new_scores)
     checks = {
         "a frame with the row on it could be measured": best_new is not None,
         "the delivered video matches the '19 agent tools' reference":
-            best_new is not None and best_new == CANDIDATES[0],
-        "the two candidates are clearly separated": margin > 0.10,
+            best_new is not None and best_new == CANDIDATES[0]
+            and best_score >= MIN_CORRELATION and margin > 0.10,
+        "the two candidates are clearly separated":
+            margin > 0.10 and best_score >= MIN_CORRELATION,
         "the control (previous build) is available to validate the measurement":
             control_available,
         "the control (old build) matches the '16 agent tools' reference":
-            control_available and control == CANDIDATES[1],
+            control_available and control == CANDIDATES[1]
+            and control_score >= MIN_CORRELATION,
     }
     ok = True
     print()
