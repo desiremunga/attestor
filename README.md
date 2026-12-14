@@ -500,6 +500,23 @@ manifest without it.
 
 ## The explainer video
 
+Both films are published as a GitHub release, so you can watch them
+without building anything:
+
+**[releases/tag/v0.1.0](https://github.com/desiremunga/attestor/releases/tag/v0.1.0)**
+
+| | file | size | md5 |
+|---|---|---|---|
+| what is Attestor | `attestor-what-is-attestor-1080p30.mp4` | 8,568,664 bytes | `393109fc1385da2aaf1654589ae48592` |
+| the problem, and the answer | `attestor-the-problem-and-the-answer-1080p30.mp4` | 11,414,919 bytes | `79229319d49e917354aecaea43eb74cb` |
+
+Both rebuild byte-for-byte from the scripts below, so those hashes are
+reproducible rather than incidental. The badge on screen reads 412
+automated checks, the item row reads 19 agent tools, and both films end
+on the written credit **By Desire Munga**. Each of those claims is
+measured by a fail-closed pixel proof with its own control — see
+`video/README.md`.
+
 `video/` builds a three-minute animated explainer of what Attestor is and
 does it. The narration is generated first, and each Manim scene reads its
 own measured duration, so the words and the animations are locked together

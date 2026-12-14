@@ -149,7 +149,10 @@ byte-for-byte — 8,568,664 bytes, md5
 That last sentence is load-bearing, and it is why the byte count and the
 hash quoted below are tied to the build they were measured on. The current
 build is **1920x1080, 30 fps, 179.87 s, 8,568,664 bytes, md5
-`393109fc1385da2aaf1654589ae48592`**. Re-wording the narration and
+`393109fc1385da2aaf1654589ae48592`**. It is published as a release
+asset — `attestor-what-is-attestor-1080p30.mp4` at
+[releases/tag/v0.1.0](https://github.com/desiremunga/attestor/releases/tag/v0.1.0).
+Re-wording the narration and
 re-capturing the word timings changes the deliverable, so those numbers
 identify *this* build and must be re-stated when the copy is edited.
 Quoting one hash as the deliverable's identity for ever is a claim that
