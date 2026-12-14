@@ -249,6 +249,24 @@
 
   function $(id) { return document.getElementById(id); }
 
+  // An audit detail is either a plain string or a structured object. A raw
+  // JSON blob is exact but unreadable in a table, and an object that gets
+  // stringified carelessly shows "[object Object]" - which reads as a bug
+  // even though it is not one. So an object is flattened to "key: value"
+  // pairs and escaped like every other value in the console.
+  function detailText(v) {
+    if (v === null || v === undefined) return '-';
+    if (typeof v !== 'object') return String(v);
+    var keys = Object.keys(v);
+    if (!keys.length) return '{}';
+    return keys.map(function (k) {
+      var val = v[k];
+      if (val === null || val === undefined) return k + ': -';
+      if (typeof val === 'object') return k + ': ' + JSON.stringify(val);
+      return k + ': ' + String(val);
+    }).join(' \u00b7 ');
+  }
+
   function esc(value) {
     if (value === null || value === undefined) return '';
     return String(value)
@@ -2030,8 +2048,7 @@
         '<td>' + esc(shortTime(e.ts)) + '</td>' +
         '<td>' + esc(e.action) + '</td>' +
         '<td>' + esc(e.actor) + '</td>' +
-        '<td>' + esc(e.detail === null || e.detail === undefined ? '-' :
-          (typeof e.detail === 'object' ? JSON.stringify(e.detail) : e.detail)) + '</td>' +
+        '<td>' + esc(detailText(e.detail)) + '</td>' +
         '<td>' + esc(shortHash(e.hash)) + '</td>' +
         '<td>' + classBadge(e.evidenceClass) + '</td>' +
         '</tr>';
