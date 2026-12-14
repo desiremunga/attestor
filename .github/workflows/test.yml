@@ -1,0 +1,39 @@
+name: test
+
+# The suite is the product's evidence about itself, so it runs on every
+# push and on every pull request. A pull request that changes the
+# evidence surface must not be able to land without the checks that
+# cover it.
+#
+# Node 24 is required: the storage layer uses the built-in `node:sqlite`,
+# which is only stable from 22.5 onward.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  suite:
+    name: test suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: install
+        run: npm ci
+
+      # Every suite runs against its own scratch database and its own
+      # ports, so they never touch a production evidence store - and
+      # there is none here to touch.
+      - name: test
+        run: npm run test:all
