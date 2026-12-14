@@ -368,7 +368,7 @@ The add-on is registered with a **`dev` source**, so Mosaic serves the
 renderer *live from this repo*:
 
 ```
-C:\Users\User\attestor\addon\mosaic-addon\attestor
+addon/mosaic-addon/attestor
 ```
 
 There is no copy step and nothing to reinstall. Edit `renderer/index.html`,

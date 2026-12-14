@@ -5,7 +5,7 @@
  * The add-on is registered with a `dev` source, so Mosaic serves the
  * renderer LIVE from this repo:
  *
- *   C:\Users\User\attestor\addon\mosaic-addon\attestor
+ *   addon/mosaic-addon/attestor   (this repo)
  *
  * That means an edit to index.html, app.js or style.css is picked up as
  * soon as the page is reloaded - there is nothing to reinstall and nothing
