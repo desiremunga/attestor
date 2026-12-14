@@ -309,7 +309,7 @@ take over an install that is not its own, and says who owns it:
 
 ```
 [attestor-service] REFUSING to take over another installation.
-[attestor-service]   the scheduled task 'Attestor API' belongs to: C:\...\clean6\attestor
+[attestor-service]   the scheduled task 'Attestor API' belongs to: C:\...\attestor
 ```
 
 If the takeover is what you meant, say so explicitly with `--takeover`. To
@@ -349,7 +349,7 @@ host, so it survives the shell closing.
 
 | Requirement | Why | If it is missing |
 |---|---|---|
-| Node.js 20+ | the service, the MCP server and the tests | `npm install` fails |
+| Node.js 23.4+ | the service, the MCP server and the tests. The audit chain is stored in `node:sqlite`, which is only available without a flag from 23.4 | `npm install` fails, or the API dies on `Cannot find module 'node:sqlite'` |
 | Windows | the service is a logon scheduled task launched through `wscript.exe` | the service install fails; the API and tests still run on any platform |
 | Mosaic Companion, run at least once | the add-on and MCP are registered into its profile | `install-addon` stops with "is Mosaic installed and has it run once?" |
 
@@ -507,11 +507,23 @@ rather than aligned by hand.
 
 ```bash
 python video/narration/generate.py
+python video/narration/word_times.py 10_close
 python -m manim -r 1920,1080 --fps 30 --media_dir ./video/media video/script.py \
     S01 S02 S03 S04 S05 S06 S07 S08 S09 S10
 python video/build.py 1080p30
 python video/verify.py
 ```
+
+`word_times.py` captures the word-level timings that the closing credit
+is anchored to. `script.py` refuses to render when those timings were
+captured from an older narration, so re-run it after editing
+`video/narration/narration_copy.py` — otherwise the render stops with
+"the word timings were captured from an older version of this scene's
+narration".
+
+The toolchain (Manim, edge-tts, Pillow, NumPy) lives in a virtual
+environment OUTSIDE the repository; `video/README.md` has the commands
+and the reason.
 
 `build.py` stitches the scenes, mixes the narration onto the video
 timeline and burns in the subtitles. `verify.py` checks the result without

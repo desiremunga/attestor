@@ -28,19 +28,19 @@ function check(name, ok, detail) {
 // The parsing: whose install is this path?
 // ---------------------------------------------------------------------------
 
-const cmd = '"C:\\Program Files\\nodejs\\node.exe"  "C:\\Users\\User\\attestor\\backend\\server.js"';
+const cmd = '"C:\\Program Files\\nodejs\\node.exe"  "C:\\Users\\analyst\\attestor\\backend\\server.js"';
 const root = rootFromCommandLine(cmd);
 check('a running service command line yields its install root',
-  root === 'C:\\Users\\User\\attestor', String(root));
+  root === 'C:\\Users\\analyst\\attestor', String(root));
 
-const action = 'C:\\WINDOWS\\System32\\wscript.exe "C:\\Users\\User\\attestor\\scripts\\attestor-service.vbs"';
+const action = 'C:\\WINDOWS\\System32\\wscript.exe "C:\\Users\\analyst\\attestor\\scripts\\attestor-service.vbs"';
 const taskRoot = rootFromTaskAction(action);
 check('a task action yields its install root',
-  taskRoot === 'C:\\Users\\User\\attestor', String(taskRoot));
+  taskRoot === 'C:\\Users\\analyst\\attestor', String(taskRoot));
 
 check('a clone path is recognised as a different install',
-  rootFromCommandLine('"C:\\node.exe" "C:\\Users\\User\\attestor-scratch\\clean6\\attestor\\backend\\server.js"')
-    === 'C:\\Users\\User\\attestor-scratch\\clean6\\attestor',
+  rootFromCommandLine('"C:\\node.exe" "C:\\Users\\analyst\\attestor-scratch\\clone\\attestor\\backend\\server.js"')
+    === 'C:\\Users\\analyst\\attestor-scratch\\clone\\attestor',
   'clone root');
 
 check('a path with no Attestor file in it yields nothing',
@@ -50,8 +50,8 @@ check('a path with no Attestor file in it yields nothing',
 check('an empty command line yields nothing', rootFromCommandLine('') === null);
 check('a non-string yields nothing', rootFromCommandLine(null) === null);
 check('a command line with a forward-slash path is still read',
-  rootFromPath('"C:/Users/User/attestor/backend/server.js"') === 'C:/Users/User/attestor',
-  String(rootFromPath('"C:/Users/User/attestor/backend/server.js"')));
+  rootFromPath('"C:/Users/analyst/attestor/backend/server.js"') === 'C:/Users/analyst/attestor',
+  String(rootFromPath('"C:/Users/analyst/attestor/backend/server.js"')));
 
 // ---------------------------------------------------------------------------
 // The comparison: is this the same place?

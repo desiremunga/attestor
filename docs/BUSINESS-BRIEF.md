@@ -1,7 +1,7 @@
 # Attestor — Business Brief
 
 *An evidence and control plane for AI agents that buy services.*
-Local project reference: `C:/Users/User/attestor` · This brief describes what the
+Local project reference: the `attestor/` checkout · This brief describes what the
 software does today, honestly, so it can be pitched without over-claiming.
 
 ---
