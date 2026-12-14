@@ -10,6 +10,7 @@ exact string, using the same correlation method as _badge_check.py,
 and a control (the previous build of this video, which had no credit)
 to prove the measurement is reading the text.
 """
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -19,7 +20,18 @@ from PIL import Image
 
 VIDEO = Path(__file__).resolve().parent
 FINAL = VIDEO / "final.mp4"
-OLD = Path(r"C:\Users\User\attestor-scratch\video-problem-draft\production-final-backup.mp4")
+# The CONTROL is the previous build of this same video. It is what proves
+# the correlation is reading the TEXT and not the H.264 compression, so a
+# run without it is not validated and must not report PASS.
+#
+# It lives OUTSIDE the repository, beside the toolchain venv, because it
+# is a multi-megabyte build artefact. Set ATTESTOR_VIDEO_CONTROL to point
+# somewhere else.
+OLD = Path(os.environ.get(
+    "ATTESTOR_VIDEO_CONTROL",
+    str(Path(__file__).resolve().parents[2]
+        / "attestor-video-control" / "production-final-backup.mp4"),
+))
 
 TEXT = "By Desire Munga"
 REFERENCE_TEXT = "By Desire Munga"
@@ -152,7 +164,14 @@ def main():
     # Control: the previous build had no credit at all, so the same
     # band of frame must NOT score a match. This proves the check is
     # measuring the credit and not just some bright pixels.
-    if OLD.exists():
+    control_available = OLD.exists()
+    if not control_available:
+        print(f"\nCONTROL MISSING: {OLD}")
+        print("  The control is what proves this measurement is reading the credit")
+        print("  and not just some bright pixels. Without it the result is NOT")
+        print("  validated, so it cannot report PASS. Set ATTESTOR_VIDEO_CONTROL to")
+        print("  the previous build and re-run.")
+    if control_available:
         old_t = round(video_duration(OLD) - 1.5, 1)
         old_paths = frames(OLD, "old", [old_t])
         old_im = np.asarray(Image.open(old_paths[0]).convert("L")).astype(int)
@@ -167,6 +186,8 @@ def main():
               f"same band: correlation {ocorr:.4f}")
         checks["the control (previous build, no credit) does not match"] = \
             ocorr < corr - 0.05
+    checks["the control (previous build) is available to validate the measurement"] = \
+        control_available
 
     ok = True
     print()

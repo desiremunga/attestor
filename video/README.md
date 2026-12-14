@@ -1,6 +1,6 @@
 # Attestor explainer video
 
-A three-minute animated explainer of what Attestor is and does it. Built
+A three-minute animated explainer of what Attestor is and what it does. Built
 with [Manim](https://www.manim.community/) for the visuals and
 [edge-tts](https://github.com/rany2/edge-tts) for the narration.
 
@@ -36,13 +36,21 @@ frames, subtitle cue integrity, and audio levels.
 ## Running it
 
 ```bash
-python -m venv .venv && .venv/Scripts/pip install manim edge-tts pillow numpy
-.venv/Scripts/python narration/generate.py
-.venv/Scripts/python narration/word_times.py 10_close
-.venv/Scripts/python -m manim -r 1920,1080 --fps 30 --media_dir ./media script.py \
+# The venv lives OUTSIDE the repository, one level above it (these
+# commands run from this directory, so that is two levels up). A venv
+# inside the working tree is thousands of untracked files that a blanket
+# `git add -A` will sweep into the history.
+#
+# Set ATTESTOR_VIDEO_VENV to use an environment you already have.
+VENV="${ATTESTOR_VIDEO_VENV:-../../attestor-video-venv}"
+python -m venv "$VENV"
+"$VENV/Scripts/pip" install manim edge-tts pillow numpy
+"$VENV/Scripts/python" narration/generate.py
+"$VENV/Scripts/python" narration/word_times.py 10_close
+"$VENV/Scripts/python" -m manim -r 1920,1080 --fps 30 --media_dir ./media script.py \
     S01 S02 S03 S04 S05 S06 S07 S08 S09 S10
-.venv/Scripts/python build.py 1080p30
-.venv/Scripts/python verify.py
+"$VENV/Scripts/python" build.py 1080p30
+"$VENV/Scripts/python" verify.py
 ```
 
 `build.py` writes `final.mp4` to the `video/` directory.
@@ -56,6 +64,13 @@ extracts the closing frames, correlates the glyph pixels against a
 reference render of that exact string, and checks the result against a
 control (the previous build, which had no credit) to prove the
 measurement is reading the text rather than the H.264 compression.
+
+The control is not optional: without it the correlation is not
+validated, so the check reports FAIL rather than PASS. It is expected
+in `../../attestor-video-control/production-final-backup.mp4`; point
+`ATTESTOR_VIDEO_CONTROL` somewhere else to use a different one. The same
+rule applies to `_badge_check.py` and `_row_check.py`, which prove the
+on-screen counts by the same method.
 
 ### Word timings are captured separately from the narration
 

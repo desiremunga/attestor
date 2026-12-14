@@ -35,13 +35,21 @@ Same pipeline as `../video/`, unchanged in shape:
 ## Running it
 
 ```bash
-python -m venv .venv && .venv/Scripts/pip install manim edge-tts pillow numpy
-.venv/Scripts/python narration/generate.py
-.venv/Scripts/python -m manim -r 1920,1080 --fps 30 --media_dir ./media script.py \
+# The venv lives OUTSIDE the repository, one level above it (these
+# commands run from this directory, so that is two levels up). A venv
+# inside the working tree is thousands of untracked files that a blanket
+# `git add -A` will sweep into the history.
+#
+# Set ATTESTOR_VIDEO_VENV to use an environment you already have.
+VENV="${ATTESTOR_VIDEO_VENV:-../../attestor-video-venv}"
+python -m venv "$VENV"
+"$VENV/Scripts/pip" install manim edge-tts pillow numpy
+"$VENV/Scripts/python" narration/generate.py
+"$VENV/Scripts/python" -m manim -r 1920,1080 --fps 30 --media_dir ./media script.py \
     S01 S02 S03 S04 S05 S06 S07 S08 S09 S10 S11 S12 S13
-.venv/Scripts/python build.py 1080p30
-.venv/Scripts/python verify.py final-1080p30.mp4
-.venv/Scripts/python _credit_probe.py
+"$VENV/Scripts/python" build.py 1080p30
+"$VENV/Scripts/python" verify.py final-1080p30.mp4
+"$VENV/Scripts/python" _credit_probe.py
 ```
 
 ## Scene map

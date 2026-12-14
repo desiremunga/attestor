@@ -1,13 +1,17 @@
-"""Prove the item row reads "17 agent tools", not "16 agent tools".
+"""Prove the item row reads "19 agent tools", not "16 agent tools".
 
 Same method as _badge_check.py: grayscale correlation over an alignment
 search, validated by a CONTROL - the previous build of this video, which
 is known to say 16. The control must match 16 and the new build must
-match 17, or the measurement is not reading the text.
+match 19, or the measurement is not reading the text.
 
 Monospace makes the two strings the same width, so width cannot
 discriminate them; only the glyph pixels can.
+
+A crop that could not be measured is a failure, never a match, and the
+frame is searched for rather than assumed - see _pixels.py.
 """
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -15,18 +19,33 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+from _pixels import WINDOW_SECONDS, find_frame, pick
+
 VIDEO = Path(__file__).resolve().parent
 FINAL = VIDEO / "final.mp4"
-OLD = Path(r"C:\Users\User\attestor-scratch\video-problem-draft\production-final-backup.mp4")
+# The CONTROL is the previous build of this same video. It is what proves
+# the correlation is reading the TEXT and not the H.264 compression, so a
+# run without it is not validated and must not report PASS.
+#
+# It lives OUTSIDE the repository, beside the toolchain venv, because it
+# is a multi-megabyte build artefact. Set ATTESTOR_VIDEO_CONTROL to point
+# somewhere else.
+OLD = Path(os.environ.get(
+    "ATTESTOR_VIDEO_CONTROL",
+    str(Path(__file__).resolve().parents[2]
+        / "attestor-video-control" / "production-final-backup.mp4"),
+))
 
-CANDIDATES = ["17 agent tools and an operator console",
+CANDIDATES = ["19 agent tools and an operator console",
               "16 agent tools and an operator console"]
 
 # The row is the third item of the right-hand column, at font size 16.
 # Its pixel extent was located from the bright-pixel bounds of the
 # delivered frame, not assumed.
 ROW_Y0, ROW_Y1 = 530, 566
-DIGIT_X0, DIGIT_X1 = 1149, 1178   # the "17" / "16" glyphs
+DIGIT_X0, DIGIT_X1 = 1149, 1178   # the "19" / "16" glyphs
+
+REGION = (ROW_Y0, ROW_Y1, DIGIT_X0, DIGIT_X1)
 
 
 def render_reference(text, out_png):
@@ -73,70 +92,59 @@ def render_reference(text, out_png):
     cands[0].replace(out_png)
 
 
-def grab(video_path, tag):
-    out = VIDEO / "_cmp" / tag
-    out.mkdir(parents=True, exist_ok=True)
-    png = out / "row.png"
-    subprocess.run(
-        ["ffmpeg", "-y", "-v", "error", "-ss", "174", "-i", str(video_path),
-         "-frames:v", "1", str(png)],
-        capture_output=True, text=True,
-    )
-    im = np.asarray(Image.open(png).convert("L")).astype(float)
-    return im[ROW_Y0:ROW_Y1, DIGIT_X0:DIGIT_X1]
-
-
-def best_corr(a, b):
-    ah, aw = a.shape
-    bh, bw = b.shape
-    best = -1.0
-    for dy in range(-3, 4):
-        for dx in range(-4, 5):
-            ys, rs = slice(max(0, dy), min(ah, bh + dy)), slice(max(0, -dy), min(bh, bh + dy))
-            xs, xrs = slice(max(0, dx), min(aw, bw + dx)), slice(max(0, -dx), min(bw, bw + dx))
-            if ys.stop - ys.start < 8 or xs.stop - xs.start < 8:
-                continue
-            p, q = a[ys, xs].ravel(), b[rs, xrs].ravel()
-            if p.size != q.size or p.std() == 0 or q.std() == 0:
-                continue
-            best = max(best, float(np.corrcoef(p, q)[0, 1]))
-    return best
-
-
-def score(crop, refs):
-    return {t: best_corr(crop, r) for t, r in refs.items()}
-
-
 def main():
     refs = {}
     for text in CANDIDATES:
         png = VIDEO / f"_rowref_{text[:2]}.png"
         render_reference(text, png)
         ref = np.asarray(Image.open(png).convert("L")).astype(float)
-        refs[text] = ref[ROW_Y0:ROW_Y1, DIGIT_X0:DIGIT_X1]
+        refs[text] = ref[REGION[0]:REGION[1], REGION[2]:REGION[3]]
 
-    print(f"digit region x[{DIGIT_X0},{DIGIT_X1}] y[{ROW_Y0},{ROW_Y1}]")
-    new_scores = score(grab(FINAL, "new"), refs)
-    print("\nNEW build (delivered):")
-    for t, s in new_scores.items():
-        print(f"  vs {t[:2]}: correlation {s:.4f}")
+    print(f"digit region x[{REGION[2]},{REGION[3]}] y[{REGION[0]},{REGION[1]}]")
+    print(f"searching the last {WINDOW_SECONDS:.0f}s of each video for the frame")
+
+    t_new, _, new_scores = find_frame(FINAL, refs, REGION)
+    if t_new is None:
+        print("\nNEW build (delivered): NO FRAME COULD BE MEASURED")
+        new_scores = {t: None for t in CANDIDATES}
+    else:
+        print(f"\nNEW build (delivered): frame at t={t_new}s")
+        for t, s in new_scores.items():
+            print(f"  vs {t[:2]}: correlation {s:.4f}"
+                  if s is not None else f"  vs {t[:2]}: could not be measured")
 
     control = None
-    if OLD.exists():
-        old_scores = score(grab(OLD, "old"), refs)
-        print("\nCONTROL - the previous build of this same video (known to say 16):")
-        for t, s in old_scores.items():
-            print(f"  vs {t[:2]}: correlation {s:.4f}")
-        control = max(old_scores, key=lambda k: old_scores[k])
+    control_available = OLD.exists()
+    if not control_available:
+        print(f"\nCONTROL MISSING: {OLD}")
+        print("  The control is what proves this measurement is reading the text")
+        print("  and not the compression. Without it the result is NOT validated,")
+        print("  so it cannot report PASS. Set ATTESTOR_VIDEO_CONTROL to the")
+        print("  previous build and re-run.")
+    if control_available:
+        t_old, _, old_scores = find_frame(OLD, refs, REGION)
+        if t_old is None:
+            print("\nCONTROL - the previous build of this same video "
+                  "(known to say 16): NO FRAME COULD BE MEASURED")
+            old_scores = {t: None for t in CANDIDATES}
+        else:
+            print(f"\nCONTROL - the previous build of this same video "
+                  f"(known to say 16): frame at t={t_old}s")
+            for t, s in old_scores.items():
+                print(f"  vs {t[:2]}: correlation {s:.4f}"
+                      if s is not None else f"  vs {t[:2]}: could not be measured")
+        control, _ = pick(old_scores)
 
-    best_new = max(new_scores, key=lambda k: new_scores[k])
-    margin = new_scores[best_new] - min(new_scores.values())
+    best_new, margin = pick(new_scores)
     checks = {
-        "the delivered video matches the '17 agent tools' reference":
-            best_new == CANDIDATES[0],
+        "a frame with the row on it could be measured": best_new is not None,
+        "the delivered video matches the '19 agent tools' reference":
+            best_new is not None and best_new == CANDIDATES[0],
         "the two candidates are clearly separated": margin > 0.10,
+        "the control (previous build) is available to validate the measurement":
+            control_available,
         "the control (old build) matches the '16 agent tools' reference":
-            control is None or control == CANDIDATES[1],
+            control_available and control == CANDIDATES[1],
     }
     ok = True
     print()
