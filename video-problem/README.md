@@ -20,6 +20,33 @@ overwrite the production deliverable.
 
 The closing scene ends on a written credit: **By Desire Munga**.
 
+### The deliverable's identity
+
+The current deliverable is **1920x1080, 30 fps, 235.10 s, 11,414,919
+bytes, md5 `79229319d49e917354aecaea43eb74cb`**.
+
+That number is reproducible, not incidental: rebuilding from the same
+scene renders, narration and sources reproduces the file byte-for-byte,
+with identical verifier metrics — same ink coverage, same subtitle
+coverage, same audio levels. A changed deliverable means a changed input,
+so the hash has to be re-stated whenever the copy is edited.
+
+This cut has shipped more than one build, and the earlier ones said
+**308** automated checks and **17** agent tools — the numbers the product
+had before the counts grew. The badge proof measures each build against
+the current wording and the older wording, so a stale build cannot pass
+as the current one. The spoken line in scene 07 had drifted too: it said
+"four hundred and eleven automated checks" while the badge beside it read
+412. It now says four hundred and twelve.
+
+The badge proof derives its pixel region **per layout**. The row of
+badges moves when the badge strings change width — the middle badge grew
+from "9 read / 8 keyed" to "10 read / 9 keyed" and the third pill shifted
+about eight pixels — so a region measured against one layout lands beside
+the digits of the other and measures the gap instead of the text. The
+proof also checks the control's badge row against the reference layout
+before it believes a score.
+
 ## How it is built
 
 Same pipeline as `../video/`, unchanged in shape:
