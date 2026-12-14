@@ -151,6 +151,28 @@ Quoting one hash as the deliverable's identity for ever is a claim that
 stops being true the moment the copy changes — which is the normal way
 this video gets updated.
 
+### The old hash cannot come back
+
+An earlier revision of this file quoted a different deliverable identity:
+**8,399,980 bytes, md5 `85d740e89c34a466d01425275c963e85`**. That build still
+exists and its bytes are intact, but it is not this product. Measured with
+the same fail-closed pixel method the proofs in this folder use:
+
+| | old build (`85d740e8…`) | current build (`393109fc…`) |
+|---|---|---|
+| badge | **205** automated checks — 0.9991 | **412** automated checks — 0.9986 |
+| same badge, other reading | 412 scores 0.0947 | 205 scores 0.0959 |
+| item row | **16** agent tools — 0.9996 | **19** agent tools — 0.9993 |
+| same row, other reading | 19 scores 0.7157 | 16 scores 0.7147 |
+| closing credit | absent — control scores −0.0500 | **By Desire Munga** — 0.9994 |
+
+A render is a function of its inputs, and those inputs changed: the badge
+counts, the tool count and the closing credit. Reproducing the old bytes
+would mean reproducing that film — the counts would have to go back to 205
+and 16, and the credit would have to come off the end. The two are mutually
+exclusive, so the product wins: the badge says 412, the row says 19, and
+the film ends with the credit.
+
 ### The build refuses damaged inputs
 
 The concat demuxer stream-copies, so a truncated or mismatched scene render
