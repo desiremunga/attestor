@@ -141,6 +141,11 @@ narration and sources reproduced the output byte-for-byte, with identical
 verifier metrics — same ink coverage, same subtitle coverage, same audio
 levels. A changed deliverable means a changed input.
 
+Re-verified, rather than assumed: a fresh `build.py 1080p30` over the
+renders and narration in the tree as it stands produced the file
+byte-for-byte — 8,568,664 bytes, md5
+`393109fc1385da2aaf1654589ae48592`, the same md5 as the delivered one.
+
 That last sentence is load-bearing, and it is why the byte count and the
 hash quoted below are tied to the build they were measured on. The current
 build is **1920x1080, 30 fps, 179.87 s, 8,568,664 bytes, md5
